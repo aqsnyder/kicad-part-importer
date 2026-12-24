@@ -275,7 +275,7 @@ class LoadErrorsFailTheCheck(unittest.TestCase):
         out, err = io.StringIO(), io.StringIO()
         code = 0
         with mock.patch.dict(os.environ, H.clean_env(), clear=True), \
-                mock.patch.object(kpi.lib3d, "find_kicad", return_value=("kicad-cli", "python")), \
+                mock.patch.object(kpi.lib3d, "find_kicad", return_value="kicad-cli"), \
                 mock.patch.object(kpi.LibraryManager, "_verify", return_value=report), \
                 contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             try:

@@ -343,6 +343,24 @@ class GitAndKiCadSettings(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "no kicad-cli in --kicad-bin"):
                     lib3d.find_kicad(d)
 
+    def test_kicad_bin_needs_kicad_cli_only(self):
+        exe = "kicad-cli.exe" if os.name == "nt" else "kicad-cli"
+        with tempfile.TemporaryDirectory() as d:
+            cli = H.write_eol(Path(d, "flag", exe), "")
+            other = H.write_eol(Path(d, "variable", exe), "")
+            with mock.patch.dict(os.environ, {"KICAD_BIN": str(other.parent)}):
+                self.assertEqual(lib3d.find_kicad(), str(other))
+                self.assertEqual(lib3d.find_kicad(str(cli.parent)), str(cli))
+
+    def test_windows_install_folders(self):
+        # Every version from 9 on, the newest first; other folders there do not count.
+        with tempfile.TemporaryDirectory() as d:
+            for name in ("8.0", "9.0", "10.0", "11.0", "12.0", "share"):
+                Path(d, "KiCad", name).mkdir(parents=True)
+            with mock.patch.dict(os.environ, {"ProgramFiles": d}):
+                found = [Path(p) for p in lib3d._windows_install_dirs()]
+            self.assertEqual(found, [Path(d, "KiCad", v, "bin") for v in ("12.0", "11.0", "10.0", "9.0")])
+
 
 if __name__ == "__main__":
     unittest.main()

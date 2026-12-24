@@ -58,8 +58,8 @@ DEFAULT_CATEGORIES = (
 )
 
 # Symbol libraries --migrate-schematic leaves alone, on top of the KiCad libraries
-# it finds itself (kicad_lib_stock): KiCad 10's most used ones (each also in
-# KiCad 9), for a computer where it finds no KiCad.
+# it finds itself (kicad_lib_stock): KiCad's most used ones (each in KiCad 9,
+# 10 and 11), for a computer where it finds no KiCad.
 DEFAULT_STOCK_SYMBOL_LIBRARIES = (
     "Device", "power", "Connector", "Connector_Generic", "Switch", "Jumper", "Diode", "LED", "Transistor_BJT",
     "Transistor_FET", "Reference_Voltage", "Analog_ADC", "Analog_DAC", "Amplifier_Operational", "Interface_USB",

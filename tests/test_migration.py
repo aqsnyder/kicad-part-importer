@@ -1,13 +1,16 @@
 """--migrate, --migrate-schematic and --init-libraries on scratch libraries and
 projects (subprocess, no KiCad needed): what gets copied, what the schematic is
 pointed at, and that files keep their line endings on every OS."""
+import json
 import re
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 
 import libtest_helpers as H
 import kicad_lib_3d as lib3d
+import kicad_part_importer as kpi
 
 
 def crlf_free(path):
@@ -85,6 +88,177 @@ class MigrateSymbols(Base):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("Footprint Resistor_SMD:R_0603 not found", r.stdout)
         self.assertIn('(symbol "R1K"', lib3d.read_text(self.target))
+
+
+class SymbolFormats(Base):
+    """A symbol goes into a category library that may be in another file format:
+    what the format changes is how KiCad reads an arc and a "~"."""
+
+    HEAD = '(kicad_symbol_lib\n\t(version %d)\n\t(generator "kicad_symbol_editor")\n'
+    PIN = '\t(symbol "%s"\n\t\t(property "Datasheet" "~")\n\t\t(property "Note" "a ~ b")\n' \
+          '\t\t(pin passive line\n\t\t\t(name "~")\n\t\t\t(number "~")\n\t\t)\n\t)\n'
+    ARC = '\t(symbol "%s"\n\t\t(arc\n\t\t\t(start 1 0)\n\t\t\t(mid -1 1)\n\t\t\t(end 0 -1)\n\t\t)\n\t)\n'
+
+    def setUp(self):
+        super().setUp()
+        self.lib = H.make_library(self.t / "partlib")
+        self.target = self.lib / "lib_sym" / "lib_sensors.kicad_sym"
+        self.sources = 0
+
+    def add(self, version, symbol):
+        """Migrate one symbol from a library in format ``version``; return what the tool printed."""
+        self.sources += 1
+        source = H.write_eol(self.t / "source.kicad_sym", self.HEAD % version + symbol % ("S%d" % self.sources) + ")\n")
+        r = H.run_importer("--library", self.lib, "--migrate", source, stdin="9\n")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        return r.stdout
+
+    def test_an_empty_text_stays_empty(self):
+        # Before format 20250318 KiCad wrote an empty text as "~"; later ones show that as a tilde.
+        for have, source, kept in ((20251024, 20241209, False), (20251024, 20251024, True),
+                                   (20241209, 20211014, True), (20211014, 20251024, True)):
+            H.write_eol(self.target, self.HEAD % have + ")\n")
+            self.add(source, self.PIN)
+            text = lib3d.read_text(self.target)
+            tilde = '"~"' if kept else '""'
+            self.assertIn('(name %s)\n\t\t\t(number %s)' % (tilde, tilde), text)
+            self.assertIn('(property "Datasheet" %s)' % tilde, text)
+            self.assertIn('(property "Note" "a ~ b")', text)
+
+    def test_the_header_is_raised_for_large_arcs_only(self):
+        # With a header from before KiCad 7, KiCad turns an arc over 180 degrees round.
+        half = self.ARC.replace("(mid -1 1)", "(mid 0 1)").replace("(end 0 -1)", "(end -1 0)")
+        for source, symbol, header in ((20231120, self.PIN, 20211014), (20211014, self.ARC, 20211014),
+                                       (20231120, half, 20211014),
+                                       (20231120, self.ARC, 20231120), (20251024, self.ARC, 20241209)):
+            H.write_eol(self.target, H.EMPTY_LIB)
+            self.add(source, symbol)
+            self.assertEqual(lib3d.format_version(lib3d.read_text(self.target)), header)
+        # Arcs that are in the library already are written as the old header made KiCad show them.
+        H.write_eol(self.target, self.HEAD % 20211014 + self.ARC % "OLD" + ")\n")
+        self.add(20231120, self.ARC)
+        text = lib3d.read_text(self.target)
+        self.assertEqual(lib3d.format_version(text), 20231120)
+        self.assertEqual(re.findall(r"\(mid ([^)]*)\)", text), ["0.3333 -0.3333", "-1 1"])
+        self.add(20211014, self.ARC)
+        self.assertEqual(re.findall(r"\(mid ([^)]*)\)", lib3d.read_text(self.target)),
+                         ["0.3333 -0.3333", "-1 1", "0.3333 -0.3333"])
+
+    def test_only_arcs_over_180_degrees_are_rewritten(self):
+        # start, mid, end; the mid KiCad 9, 10 and 11 show with a header from before KiCad 7.
+        for points, shown in ((("2.54 0", "-1.796 1.796", "0 -2.54"), "0.7439 -0.7439"),
+                              (("0 -2.54", "-1.796 1.796", "2.54 0"), "1.7961 -1.7961"),
+                              (("2.54 0", "1.796 1.796", "0 2.54"), None),      # 90 degrees
+                              (("-2.54 0", "0 2.54", "2.54 0"), None),          # 180 degrees
+                              (("0.6825 2.2982", "0.7339 4.0197", "2.4554 3.9683"), "2.404 2.2468"),   # 180
+                              (("5.1001 -9.1432", "4.8268 -8.9101", "5.0599 -8.6368"), "5.3332 -8.8699"),  # 180 or more
+                              (("0 0", "1 1", "2 2"), None)):                   # a straight line
+            arc = "(arc\n\t(start %s) (mid %s)\n\t(end %s)\n\t(stroke (width 0)))"
+            new = arc % (points[0], shown or points[1], points[2])
+            self.assertEqual(kpi._fit_symbols(arc % points, 20211014, 20241209), new)
+            self.assertEqual(kpi._fit_symbols(new, 20211014, 20241209), new)
+            self.assertEqual(kpi._fit_symbols(arc % points, 20231120, 20241209), arc % points)
+        center = "(arc (start 1 0) (end 0 1) (radius (at 0 0) (length 1) (angles 0 90)))"  # reads the same in all
+        self.assertEqual(kpi._fit_symbols(center, 20211014, 20241209), center)
+
+    def test_symbols_too_new_for_kicad_9_are_pointed_out(self):
+        note = "KiCad 9 cannot open lib_sensors.kicad_sym"
+        self.assertNotIn(note, self.add(20241209, self.PIN))
+        self.assertEqual(self.add(20251024, self.PIN).count(note), 1)
+        H.write_eol(self.target, self.HEAD % 20251024 + ")\n")  # saved by KiCad 10: no news
+        self.assertNotIn(note, self.add(20261130, self.PIN))
+
+    def test_the_zip_import_says_it_in_the_plan(self):
+        z = self.t / "p.zip"
+        with zipfile.ZipFile(z, "w") as zf:
+            for name in ("A", "B"):
+                zf.writestr(name + ".kicad_sym", self.HEAD % 20261130 + self.PIN % name + ")\n")
+                zf.writestr(name + ".kicad_mod", H.old_footprint(name).replace(
+                    '20240108)', '20261031)\n\t(generator_version "11.0")'))
+            zf.writestr("C.kicad_mod", H.old_footprint("C"))
+        for flag in ("--dry-run", "--yes"):
+            r = H.run_importer("--library", self.lib, z, "--category", "sensors", flag, "--json")
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertEqual([w for w in json.loads(r.stdout)["warnings"] if "KiCad 9" in w], [
+                "the symbols were saved by KiCad 10 or newer; KiCad 9 cannot open lib_sensors.kicad_sym with them "
+                "in it",
+                "footprint A, B: saved by KiCad 10 or newer; KiCad 9 cannot open such a file"])
+            self.assertEqual(r.stderr.count("cannot open lib_sensors.kicad_sym"), 1)
+
+    def test_footprints_too_new_for_kicad_9_are_pointed_out(self):
+        # The prompting import, --migrate and --migrate-schematic; the plan says it above.
+        note = "footprint NEW: saved by KiCad 10 or newer; KiCad 9 cannot open such a file"
+        new = H.old_footprint("NEW").replace('20240108)', '20261031)\n\t(generator_version "11.0")')
+        z = self.t / "p.zip"
+        with zipfile.ZipFile(z, "w") as zf:
+            zf.writestr("NEW.kicad_mod", new)
+            zf.writestr("OLD.kicad_mod", H.old_footprint("OLD"))
+        r = H.run_importer("--library", self.lib, z, stdin="9\nn\n")
+        self.assertEqual((r.returncode, r.stdout.count(note), r.stdout.count("cannot open")), (0, 1, 1), r.stdout)
+        H.write_eol(self.lib / "lib_fp" / "Old.pretty" / "NEW.kicad_mod", new)
+        source = H.write_eol(self.t / "Old.kicad_sym", H.old_symbol_library(("A", "Old:NEW"), ("B", "Old:NEW")))
+        r = H.run_importer("--library", self.lib, "--migrate", source, stdin="9\n9\n")
+        self.assertEqual((r.returncode, r.stdout.count(note)), (0, 1), r.stdout)  # once for one file
+        project = self.lib.parent
+        H.write_eol(project / "sym-lib-table", H.lib_table("sym", [("Old", "${KIPRJMOD}/Old.kicad_sym")]))
+        H.write_eol(project / "fp-lib-table", H.lib_table("fp", [("Old", "${KIPRJMOD}/partlib/lib_fp/Old.pretty")]))
+        sch = H.write_eol(project / "board.kicad_sch", H.schematic([("Old:A", "Old:NEW")]))
+        r = H.run_importer("--library", self.lib, "--migrate-schematic", sch, stdin="12\n")
+        self.assertEqual((r.returncode, r.stdout.count(note)), (0, 1), r.stdout)
+
+    DERIVED = '\t(symbol "%s"\n\t\t(extends "S1")\n\t\t(property "Value" "x")\n\t)\n'
+
+    def test_a_derived_symbol_needs_its_parent(self):
+        # KiCad cannot open a library that holds a derived symbol without its parent.
+        source = H.write_eol(self.t / "derived.kicad_sym",
+                             self.HEAD % 20241209 + self.PIN % "S1" + self.DERIVED % "S2" + ")\n")
+        r = H.run_importer("--library", self.lib, "--migrate", source, stdin="12\n9\n")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("S2 is derived from S1, which is not in lib_sensors; not copied (copy S1 there first)", r.stdout)
+        self.assertEqual(lib3d.read_text(self.target), H.EMPTY_LIB)
+        r = H.run_importer("--library", self.lib, "--migrate", source, stdin="9\n9\n")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(kpi._top_level_symbol_names(lib3d.read_text(self.target)), ["S1", "S2"])
+
+    def test_a_derived_symbol_of_a_schematic_needs_its_parent(self):
+        project = self.lib.parent
+        H.write_eol(project / "Old.kicad_sym", self.HEAD % 20241209 + self.PIN % "S1" + self.DERIVED % "S2" + ")\n")
+        H.write_eol(project / "sym-lib-table", H.lib_table("sym", [("Old", "${KIPRJMOD}/Old.kicad_sym")]))
+        sch = H.write_eol(project / "board.kicad_sch", H.schematic([("Old:S2", "")]))
+        before = sch.read_bytes()
+        r = H.run_importer("--library", self.lib, "--migrate-schematic", sch, stdin="9\n")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("S2 is derived from S1, which is not in lib_sensors; not copied, and the schematic keeps Old:S2 "
+                      "(copy S1 there first)", r.stdout)
+        self.assertEqual((sch.read_bytes(), lib3d.read_text(self.target)), (before, H.EMPTY_LIB))
+
+    def test_a_derived_symbol_comes_after_its_parent(self):
+        # Listed first in the library and in the schematic: the parent is asked for first.
+        third = self.DERIVED.replace('"S1"', '"S2"')
+        project = self.lib.parent
+        source = H.write_eol(project / "Old.kicad_sym", self.HEAD % 20241209 + third % "S3" + self.PIN % "S0"
+                             + self.DERIVED % "S2" + self.PIN % "S1" + ")\n")
+        r = H.run_importer("--library", self.lib, "--migrate", source, stdin="9\n" * 4)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(kpi._top_level_symbol_names(lib3d.read_text(self.target)), ["S1", "S2", "S3", "S0"])
+        H.write_eol(project / "sym-lib-table", H.lib_table("sym", [("Old", "${KIPRJMOD}/Old.kicad_sym")]))
+        sch = H.write_eol(project / "board.kicad_sch",
+                          H.schematic([("Old:S0", ""), ("Old:S2", ""), ("Gone:S2", ""), ("Old:S1", "")]))
+        r = H.run_importer("--library", self.lib, "--migrate-schematic", sch, stdin="12\n" * 3)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)  # Gone is in no table
+        target = self.lib / "lib_sym" / "lib_protection.kicad_sym"
+        self.assertEqual(kpi._top_level_symbol_names(lib3d.read_text(target)), ["S0", "S1", "S2"])
+        self.assertEqual(re.findall(r'\(lib_id "([^"]*)"', lib3d.read_text(sch)),
+                         ["lib_protection:S0", "lib_protection:S2", "Gone:S2", "lib_protection:S1"])
+
+    def test_symbols_that_name_each_other_as_parent(self):
+        self.assertEqual(kpi._bases_first({"A": "B", "B": "A", "C": "C", "D": None, "E": "gone"}),
+                         ["B", "A", "C", "D", "E"])
+
+    def test_an_old_symbol_loses_only_its_tildes(self):
+        text = '(property "A \\" b" "~" (at 0 0 0)) (name "~x") (number "~")'
+        self.assertEqual(kpi._fit_symbols(text, 20211014, 20251024),
+                         '(property "A \\" b" "" (at 0 0 0)) (name "~x") (number "")')
 
 
 class MigrateSchematic(Base):

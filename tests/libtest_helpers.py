@@ -14,6 +14,8 @@ IMPORTER = REPO / "kicad_part_importer.py"
 sys.path.insert(0, str(REPO))
 sys.dont_write_bytecode = True
 
+import kicad_lib_3d as lib3d  # noqa: E402 (needs the path above)
+
 # The default categories and library name prefix (see kicad_lib_config).
 CATEGORIES = ["connectors", "passives", "semiconductors_discretes", "ics_general", "power_management",
               "mcus_soc", "memory_storage", "rf_communication", "sensors", "optoelectronics_displays",
@@ -198,6 +200,34 @@ def snapshot(root):
     """{relative path: bytes} for every file under root."""
     root = Path(root)
     return {p.relative_to(root).as_posix(): p.read_bytes() for p in root.rglob("*") if p.is_file()}
+
+
+def find_kicad():
+    """The kicad-cli to test with, or None: the KiCad tests then skip themselves.
+    With KPI_REQUIRE_KICAD set (as in CI's KiCad jobs), not finding it is an error."""
+    try:
+        return lib3d.find_kicad()
+    except RuntimeError:
+        if os.environ.get("KPI_REQUIRE_KICAD"):
+            raise
+        return None
+
+
+def skip_without_kicad(test, reason):
+    """Skip a test that needs an installed KiCad, or fail it with KPI_REQUIRE_KICAD set."""
+    if os.environ.get("KPI_REQUIRE_KICAD"):
+        test.fail(reason)
+    test.skipTest(reason)
+
+
+def kicad_cli(cli, *args):
+    """Run kicad-cli, which must succeed; return its stdout."""
+    r = subprocess.run([cli] + [str(a) for a in args], capture_output=True, text=True, encoding="utf-8",
+                       errors="replace", timeout=300)
+    if r.returncode != 0:
+        raise AssertionError("kicad-cli %s: exit %d\n%s%s" % (" ".join(str(a) for a in args), r.returncode, r.stdout,
+                                                              r.stderr))
+    return r.stdout
 
 
 def make_step_with_kicad(kicad_cli, out_path):

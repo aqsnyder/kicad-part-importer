@@ -50,9 +50,9 @@ Pin the tool to a release tag so that everyone, and CI, runs the same
 version:
 
 ```bash
-pip install "git+https://github.com/aqsnyder/kicad-part-importer@v0.1.0"
+pip install "git+https://github.com/aqsnyder/kicad-part-importer@v0.2.0"
 # or, isolated from other Python packages:
-pipx install "git+https://github.com/aqsnyder/kicad-part-importer@v0.1.0"
+pipx install "git+https://github.com/aqsnyder/kicad-part-importer@v0.2.0"
 ```
 
 A requirements file in the library repository makes it one command for new
@@ -60,7 +60,7 @@ team members:
 
 ```text
 # requirements-tools.txt (in the private library repository)
-kicad-part-importer @ git+https://github.com/aqsnyder/kicad-part-importer@v0.1.0
+kicad-part-importer @ git+https://github.com/aqsnyder/kicad-part-importer@v0.2.0
 ```
 
 ```bash
@@ -151,27 +151,28 @@ jobs:
     # Fast: no KiCad. Fails on bare, absolute, other-var, wrong-case and missing model paths.
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
-      - run: pip install "git+https://github.com/aqsnyder/kicad-part-importer@v0.1.0"
+      - run: pip install "git+https://github.com/aqsnyder/kicad-part-importer@v0.2.0"
       - run: kicad-part-importer --check-3d
 
   kicad:
     # Slower: loads every footprint in KiCad and fails on any model that does not load.
-    # Adjust the PPA to the KiCad version your team uses.
+    # Runs in KiCad's own Docker image; use the KiCad version your team uses.
     runs-on: ubuntu-latest
+    container:
+      image: kicad/kicad:10.0
+      options: --user root
     steps:
-      - uses: actions/checkout@v4
       - run: |
-          sudo add-apt-repository --yes ppa:kicad/kicad-10.0-releases
-          sudo apt-get update
-          sudo apt-get install --yes --no-install-recommends kicad
+          apt-get update
+          apt-get install --yes --no-install-recommends git python3-venv ca-certificates
+      - uses: actions/checkout@v7
       - run: |
-          # --system-site-packages lets the tool import KiCad's pcbnew module
-          python3 -m venv --system-site-packages .venv
-          .venv/bin/pip install "git+https://github.com/aqsnyder/kicad-part-importer@v0.1.0"
+          python3 -m venv .venv
+          .venv/bin/pip install "git+https://github.com/aqsnyder/kicad-part-importer@v0.2.0"
           .venv/bin/kicad-part-importer --check-3d --verify-3d
 ```
 

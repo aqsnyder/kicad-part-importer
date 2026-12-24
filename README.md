@@ -9,7 +9,7 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Python 3.9 to 3.14](https://img.shields.io/badge/python-3.9%20%7C%203.10%20%7C%203.11%20%7C%203.12%20%7C%203.13%20%7C%203.14-blue.svg)](pyproject.toml)
 [![Tests](https://img.shields.io/github/actions/workflow/status/aqsnyder/kicad-part-importer/tests.yml?branch=main&label=tests)](https://github.com/aqsnyder/kicad-part-importer/actions/workflows/tests.yml)
-[![KiCad 10](https://img.shields.io/badge/KiCad-10-314cb0.svg)](https://www.kicad.org/)
+[![KiCad 9 | 10 | 11](https://img.shields.io/badge/KiCad-9%20%7C%2010%20%7C%2011-314cb0.svg)](https://www.kicad.org/)
 
 ## Why
 
@@ -48,12 +48,12 @@ private library and private naming conventions.
   footprint's `(model ...)` as `${KIPRJMOD}/<library>/3d_models/<file>` (or
   through your own `${VAR}`), keeping offset, scale and rotation.
 - **Library check for CI**: `--check-3d` classifies every model path in the
-  library (ok, case, missing, bare, absolute, other-var, stock) and exits 1
-  on problems; `--fix-3d` rewrites the fixable ones and removes dead
+  library (ok, case, missing, bare, absolute, other-var, stock, embedded) and
+  exits 1 on problems; `--fix-3d` rewrites the fixable ones and removes dead
   duplicate references.
 - **Proof in KiCad**: `--verify-3d` loads the footprints with KiCad's own
-  `pcbnew` and `kicad-cli`, exports STEP, and reports every model that does
-  not load. It also works on a `--dry-run`.
+  `kicad-cli`, exports STEP, and reports every model that does not load. It
+  also works on a `--dry-run`.
 - **Self-describing libraries**: `--init` creates a library (or describes an
   existing one) and writes its config file. The tool finds that file by
   walking up from the current directory, the way git finds `.git`.
@@ -101,7 +101,7 @@ pip install git+https://github.com/aqsnyder/kicad-part-importer
 A fixed release, which is what a team should pin:
 
 ```bash
-pip install "git+https://github.com/aqsnyder/kicad-part-importer@v0.1.0"
+pip install "git+https://github.com/aqsnyder/kicad-part-importer@v0.2.0"
 ```
 
 From a checkout:
@@ -114,7 +114,7 @@ pip install .            # or: pip install -e ".[test]" for development
 
 `pipx install git+https://github.com/aqsnyder/kicad-part-importer` keeps the
 tool in its own environment. Without installing, run
-`python kicad_part_importer.py` from the checkout; the four
+`python kicad_part_importer.py` from the checkout; the five
 `kicad_*.py` modules must stay together.
 
 ## Requirements
@@ -122,11 +122,10 @@ tool in its own environment. Without installing, run
 - **Python 3.9 or newer.** No other packages on Python 3.11+. On 3.9 and 3.10
   the install pulls in `tomli` to read TOML config files (JSON config files
   need nothing).
-- **KiCad: only for `--verify-3d`.** Tested with KiCad 10.0.7; a KiCad 9
-  install is found too but is untested. `--verify-3d` needs `kicad-cli` and a
-  Python that imports `pcbnew`. The Windows install has both and is found by
-  itself. On Linux and macOS see [docs/3d-models.md](docs/3d-models.md#requirements-and-how-kicad-is-found).
-  Everything else works without KiCad.
+- **KiCad 9, 10 or 11.** The tool is tested with KiCad 9.0.9, 10.0.9 and
+  11.0.0 RC1. Only `--verify-3d` runs KiCad, and it needs nothing but
+  `kicad-cli`; see [how KiCad is found](docs/3d-models.md#requirements-and-how-kicad-is-found).
+  Everything else works on a computer without KiCad.
 - **git: only for `--commit` / `--push`** (or the `git_commit` / `git_push`
   settings), with the library in a git repository.
 
@@ -226,7 +225,7 @@ that config file, then the defaults. `--show-config` prints the result.
 | `library_mount` | `${KIPRJMOD}/<library folder>` | How projects reach the library, in model paths and table entries |
 | `model_prefix` | `<library_mount>/<model_dir>` | The path `--link-3d` writes |
 | `categories` | 13 general electronics categories | Keys, descriptions, library names, menu order |
-| `stock_symbol_libraries` | KiCad 10's most used libraries | Left alone by `--migrate-schematic`, with every library KiCad installs |
+| `stock_symbol_libraries` | KiCad's most used libraries | Left alone by `--migrate-schematic`, with every library KiCad installs |
 | `git_commit` / `git_push` / `git_message_prefix` | `false` / `false` / `""` | Commit / push after every write, message prefix |
 
 A library in its own house style (`kicad-part-importer.toml` in the library
@@ -288,17 +287,26 @@ template or the environment.
   Symbol Editor.
 - Symbols are appended to the library as text. A new or empty symbol library
   is written with a KiCad 6 header; KiCad reads it and upgrades the format the
-  next time it saves the library.
+  next time it saves the library. KiCad reads an arc of more than 180 degrees
+  differently in KiCad 6 files and in newer ones. To keep its shape, the tool
+  raises the header (never above KiCad 9's format) when symbols with such arcs
+  from KiCad 7 or later arrive, and rewrites such arcs that come from older
+  files. Look at an arc within a hair of 180 degrees after the import: it can
+  end up on the other side.
+- **Files are never converted to an older format.** A symbol or footprint
+  saved by KiCad 10 or 11 goes into the library as it is. KiCad 9 can open
+  neither such a footprint nor a symbol library with such a symbol in it, and
+  the import or migration warns about it. KiCad 10 cannot open a footprint
+  saved by KiCad 11.
 - The library-table and schematic edits are text edits that expect KiCad's
   usual formatting (one `(lib ...)` entry per line; tab-indented schematics
   and symbol libraries for the migration commands).
 - `--check-3d` recognizes a library model path by the library mount. A
   `model_prefix` outside `<library_mount>/` is written by `--link-3d` as
   given, but `--check-3d` reports those paths as `other-var` (or `absolute`).
-- `--verify-3d` needs `kicad-cli` and a Python that imports `pcbnew`. Default
-  install folders are probed on Windows only. kicad-cli exits 0 when models
-  are missing, so the result is read from its messages; a future KiCad that
-  rewords them could hide failures.
+- `--verify-3d` needs `kicad-cli`. Default install folders are probed on
+  Windows only. It does not check whether a VRML model (`.wrl`) can be read,
+  only that the file is there, and it skips hidden models.
 - The tool does not rename categories' libraries, and does not download
   parts: it works on zips you downloaded under each vendor's own terms.
 - Not yet on PyPI; install from GitHub as above.

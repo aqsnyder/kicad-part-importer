@@ -101,7 +101,8 @@ whose `name` lacks the prefix, or every `.pretty` with
 | `absolute` | `/...`, `X:/...` or `\\server\...`: machine-specific | same |
 | `other-var` | Another `${VAR}/...` path, or a relative path with folders | same |
 | `stock` | `${KICADn_3DMODEL_DIR}/...`, KiCad's own models | not checked |
-| `none` | The footprint has no `(model ...)` (counted, not a problem) | - |
+| `embedded` | `kicad-embed://...`, a model stored inside the footprint file | not checked (`--verify-3d` does) |
+| `none` | The footprint names no model file (counted, not a problem) | - |
 
 A library with one footprint of each kind (and four linked ones):
 
@@ -199,21 +200,22 @@ A path check cannot tell whether KiCad can actually read the file. A file can
 be truncated, or be an HTML error page saved as `.step`. `--verify-3d` asks
 KiCad itself:
 
-1. It loads every footprint it checks with KiCad's `pcbnew` module and places
-   them on one throwaway board.
+1. It has `kicad-cli fp upgrade` read a copy of every footprint it checks,
+   and puts their models on one throwaway board.
 2. It lays out a scratch project the way your projects mount the library, so
    `${KIPRJMOD}/...` (or your `${VAR}`) resolves exactly as it would for real.
    Any other path form is left as it is and fails exactly as it would in a
    real project.
-3. It runs `kicad-cli pcb export step` and reads KiCad's messages for every
-   model that did not load.
+3. It runs `kicad-cli pcb export step` and looks in the STEP file for the body
+   of every model. A model without one did not load. KiCad's messages give the
+   reason.
 
 It works with an import (it checks the footprints the import wrote; with
 `--dry-run`, staged copies of them) and with `--check-3d` (every checked
 footprint). KiCad is located before anything is written, so a missing KiCad
 never leaves a half-done import.
 
-Output from KiCad 10.0.7 on Windows. First, the SamacSys part imported
+Output from KiCad 10.0.9 on Linux. First, the SamacSys part imported
 **without** `--link-3d`; KiCad cannot find the bare file name:
 
 ```text
@@ -228,7 +230,7 @@ Plan: LIB_DEMOTVS5.zip -> protection (lib_protection)
 ✓ Added footprint SOD_DEMO.kicad_mod to protection
 ✓ Added 3D model DEMOTVS5.stp
 ✗ 3D model did not load: SOD_DEMO.kicad_mod: File not found: DEMOTVS5.stp
-3D check: 0 loaded, 1 with a model that did not load (1 of them with no 3D body, 0 with a dead extra reference next to one that loads), 0 without a model (KiCad 10.0.7)
+3D check: 0 loaded, 1 with a model that did not load (1 of them with no 3D body, 0 with a dead extra reference next to one that loads), 0 without a model (KiCad 10.0.9)
 ```
 
 Exit code 1. The library check sees it, fixes it, and KiCad then loads it:
@@ -237,13 +239,14 @@ Exit code 1. The library check sees it, fixes it, and KiCad then loads it:
 $ kicad-part-importer --check-3d --verify-3d
 Footprints checked: 1; model references: bare 1
   bare      lib_fp/lib_protection.pretty/SOD_DEMO.kicad_mod: DEMOTVS5.stp  -> ${KIPRJMOD}/my_kicad_library/3d_models/DEMOTVS5.stp
-3D check: 0 loaded, 1 with a model that did not load (1 of them with no 3D body, 0 with a dead extra reference next to one that loads), 0 without a model (KiCad 10.0.7)
+✗ 3D model did not load: SOD_DEMO.kicad_mod: File not found: DEMOTVS5.stp
+3D check: 0 loaded, 1 with a model that did not load (1 of them with no 3D body, 0 with a dead extra reference next to one that loads), 0 without a model (KiCad 10.0.9)
 
 $ kicad-part-importer --check-3d --fix-3d --verify-3d --yes
 Footprints checked: 1; model references: bare 1
   bare      lib_fp/lib_protection.pretty/SOD_DEMO.kicad_mod: DEMOTVS5.stp  -> ${KIPRJMOD}/my_kicad_library/3d_models/DEMOTVS5.stp
 Changed 1 footprint file(s): 1 path(s) rewritten, 0 dead duplicate reference(s) removed
-3D check: 1 loaded, 0 with a model that did not load, 0 without a model (KiCad 10.0.7)
+3D check: 1 loaded, 0 with a model that did not load, 0 without a model (KiCad 10.0.9)
 ```
 
 Checking an import before writing it, then importing it:
@@ -253,19 +256,26 @@ $ kicad-part-importer ~/Downloads/ul_DEMOBUCK1.zip --category power_management -
 Plan: ul_DEMOBUCK1.zip -> power_management (lib_power_management)
   ...
 Dry run: nothing written.
-3D check: 3 loaded, 0 with a model that did not load, 0 without a model (KiCad 10.0.7)
+3D check: 3 loaded, 0 with a model that did not load, 0 without a model (KiCad 10.0.9)
 
 $ kicad-part-importer ~/Downloads/ul_DEMOBUCK1.zip --category power_management --link-3d --verify-3d --yes
 ...
 ✓ Added 3D model PKG0006A.stp
-3D check: 3 loaded, 0 with a model that did not load, 0 without a model (KiCad 10.0.7)
+3D check: 3 loaded, 0 with a model that did not load, 0 without a model (KiCad 10.0.9)
 ```
 
 In the JSON report, `verify_3d.failed` has one row per model that did not
-load, with `reason` (KiCad's message) and `body_loaded`. `body_loaded` is
+load, with `reason` and `body_loaded`. The reason is KiCad's message, or
+`KiCad could not read the model: ...` when KiCad printed none that names the
+model, as with a model stored inside the footprint. `body_loaded` is
 true when another `(model ...)` of the same footprint did load, so the part
 still has its body and the failing block is a dead extra reference.
 `verify_3d.no_body` lists the footprints that got no body at all.
+
+VRML models (`.wrl`) are the exception: a STEP export leaves them out, good or
+bad, so a footprint with a VRML model counts as loaded. Only a missing `.wrl`
+file is reported. Hidden models are not checked, because KiCad does not load
+them; a footprint that has no other model counts as one without a model.
 
 A footprint KiCad cannot load at all (a malformed or newer-format file) has
 no model to check, but it is a failure all the same: it is named, counted in
@@ -277,36 +287,35 @@ is not:
 $ kicad-part-importer --check-3d --verify-3d
 Footprints checked: 2; model references: ok 2
 ✗ KiCad could not load SOD_BROKEN.kicad_mod: FootprintLoad returned None
-3D check: 1 loaded, 0 with a model that did not load, 0 without a model, 1 that KiCad could not load (KiCad 10.0.7)
+3D check: 1 loaded, 0 with a model that did not load, 0 without a model, 1 that KiCad could not load (KiCad 10.0.9)
 ```
 
 Open the footprint in KiCad's Footprint Editor to see why, and save it again
-or replace it.
+or replace it. For a footprint from a newer KiCad, the line says so:
+
+```text
+✗ KiCad could not load SOD_NEW.kicad_mod: saved by KiCad 11.0, which KiCad 10.0.9 cannot read
+```
 
 ### Requirements and how KiCad is found
 
-`--verify-3d` needs `kicad-cli` and a Python that can import `pcbnew`. That
-is either KiCad's own Python in the same `bin` folder (the Windows install
-has both) or the Python running the tool. It searches:
+`--verify-3d` needs `kicad-cli`, which every KiCad install has. No KiCad
+Python is involved, so the tool can run in any virtual environment. It
+searches:
 
 1. `--kicad-bin DIR`, else `KICAD_BIN`. When either is set, only that folder
    is used, and a folder without `kicad-cli` is an error. Setting
    `KICAD_BIN=/nonexistent` therefore hides every installed KiCad, which is
    how the test suite proves it runs without one.
-2. Otherwise, the default KiCad 10 and 9 install folders on Windows
-   (`%ProgramFiles%\KiCad\10.0\bin`, then `9.0`), then `kicad-cli` on `PATH`.
+2. Otherwise, the default install folders on Windows
+   (`%ProgramFiles%\KiCad\<version>\bin`, KiCad 9 and later, the newest
+   first), then `kicad-cli` on `PATH`.
 
-On Linux, install KiCad from your distribution or the KiCad PPA. `kicad-cli`
-is then on `PATH`, and the system Python imports `pcbnew`. If you install
-the tool in a virtual environment, create it with `--system-site-packages`
-so that environment can import `pcbnew` too. On macOS, run the tool with
-KiCad's bundled Python, or point `--kicad-bin` at a folder holding both
-`kicad-cli` and a `python` that imports `pcbnew`.
+On Linux, a KiCad package puts `kicad-cli` on `PATH`. On macOS, point
+`--kicad-bin` at the folder that holds `kicad-cli`.
 
-KiCad 10 is tested (10.0.7). KiCad 9 is found but not tested. kicad-cli exits
-0 even when models are missing, so the result is read from its messages. A
-future KiCad that rewords them could hide failures; the test suite would
-catch that.
+The check is the same for KiCad 9, 10 and 11, and is tested with 9.0.9,
+10.0.9 and 11.0.0 RC1 on Linux.
 
 ## In CI
 

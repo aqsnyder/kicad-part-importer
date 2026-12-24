@@ -9,7 +9,7 @@ A library is stock when
    installed symbols folder). The project table decides: a project library
    called ``Device`` that points at the project's own file is not stock; or
 3. the project table does not list it, and KiCad's global sym-lib-table
-   (nested ``(type "Table")`` tables included, as KiCad 10 writes it) points
+   (nested ``(type "Table")`` tables included, as KiCad 10 and 11 write it) points
    it into KiCad's symbol folder, or an installed symbols folder holds
    ``<name>.kicad_sym`` (or a ``<name>.kicad_symdir`` folder).
 
@@ -47,7 +47,7 @@ def _env(environ, name):
     return next((v for k, v in environ.items() if k.upper() == upper), None)
 
 
-def _versions_in(folder) -> List[Path]:
+def versions_in(folder) -> List[Path]:
     """The ``<major>.<minor>`` subfolders of ``folder``, newest first."""
     try:
         subs = [p for p in Path(folder).iterdir() if _VERSION_RE.match(p.name) and p.is_dir()]
@@ -70,7 +70,7 @@ def config_dirs(environ: Optional[Mapping[str, str]] = None) -> List[Path]:
     else:
         xdg = _env(env, "XDG_CONFIG_HOME") or str(Path.home() / ".config")
         bases = [Path(xdg) / "kicad", Path.home() / _FLATPAK / "config" / "kicad"]
-    return [d for base in bases for d in _versions_in(base)]
+    return [d for base in bases for d in versions_in(base)]
 
 
 def path_variables(environ: Optional[Mapping[str, str]] = None,
@@ -98,7 +98,7 @@ def _default_symbol_dirs(environ) -> List[Path]:
     if os.name == "nt":
         base = _env(environ, "ProgramFiles") or os.path.join((_env(environ, "SystemDrive") or "C:") + os.sep,
                                                               "Program Files")
-        out = [v / "share" / "kicad" / "symbols" for v in _versions_in(Path(base) / "KiCad")]
+        out = [v / "share" / "kicad" / "symbols" for v in versions_in(Path(base) / "KiCad")]
     elif sys.platform == "darwin":
         out = [Path("/Applications/KiCad/KiCad.app/Contents/SharedSupport/symbols")]
     else:

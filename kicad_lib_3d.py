@@ -11,13 +11,15 @@ Standard library only. Three jobs:
    project folder, not the model folder, so KiCad reports "File not found" for it.
 2. Check the whole library: classify every model reference and plan fixes for
    the ones that point at a file that is in the model folder under another path.
-3. Run the KiCad check (``kicad_lib_verify.py`` under KiCad's own Python)
-   that loads footprints into a throwaway board and exports STEP, which is
-   how kicad-cli reports models it cannot load.
+3. Run the KiCad check (``kicad_lib_verify.py``) that has kicad-cli load the
+   footprints and export a throwaway board as STEP, which is how kicad-cli
+   reports models it cannot load.
 
 All edits are text edits on the footprint file: only the model path token is
 replaced (offset / scale / rotate are kept), or one model block is inserted
-before the footprint's closing parenthesis. Line endings are preserved.
+before the footprint's closing parenthesis. Line endings are preserved. A file
+saved by KiCad 11 holds its footprint in a ``(kicad_footprint_lib ...)``
+block; older ones start with ``(footprint ...)`` (KiCad 5: ``(module ...)``).
 
 Functions that need the library layout take ``library``: a
 :class:`kicad_lib_config.LibraryConfig`, or a library root path (which then
@@ -25,25 +27,32 @@ uses the default layout).
 """
 
 import glob
-import json
 import os
 import re
 import shutil
-import subprocess
-import sys
 import tempfile
 from pathlib import Path
 
 import kicad_lib_config as libcfg
+import kicad_lib_stock as libstock
 
 MODEL_EXTENSIONS = (".step", ".stp", ".stpz", ".wrl", ".wrz", ".igs", ".iges")
 
 # The path token after "(model": a quoted string (with escapes) or a bare token.
+# A body KiCad 11 extrudes itself, (model (type extruded) ...), has no path and does not match.
 _MODEL_TOKEN_RE = re.compile(r'\(model\s+("(?:[^"\\]|\\.)*"|[^\s()]+)')
+# What starts a footprint file, after any comment lines.
+_FILE_HEAD_RE = re.compile(r"(?:\s|#[^\n]*\n)*(?=\((kicad_footprint_lib|footprint|module)\b)")
+_NAME_RE = re.compile(r'\((?:footprint|module)\s+("(?:[^"\\]|\\.)*"|[^\s()]+)')
+# Strings and parentheses, and the word after an opening one.
+_SEXPR_RE = re.compile(r'"(?:[^"\\]|\\.)*"|\(\s*([^\s()"]*)|\)', re.S)
+_VERSION_RE = re.compile(r"\(version\s+(\d+)\s*\)")
+_GENERATOR_VERSION_RE = re.compile(r'\(generator_version\s+"([^"]+)"')
 # Density / variant suffixes vendors append to one land pattern
 # (Ultra Librarian -L/-M/_L/_M/_N, TI -IPC_A/B/C and -MFG).
 _VARIANT_SUFFIX_RE = re.compile(r"(?i)[-_](?:L|M|N|IPC_[ABC]|MFG)$")
 _STOCK_VAR_RE = re.compile(r"^\$\{KICAD\d*_3DMODEL_DIR\}")
+_EMBEDDED_PREFIX = "kicad-embed://"
 PROBLEM_KINDS = ("missing", "case", "bare", "absolute", "other-var")
 
 
@@ -84,9 +93,69 @@ def model_refs(fp_text):
     return [_unquote(m.group(1)) for m in _MODEL_TOKEN_RE.finditer(fp_text)]
 
 
+def format_version(text):
+    """The number in a KiCad file's (version ...) head, or None (KiCad 5 files have none)."""
+    m = _VERSION_RE.search(text, 0, 1000)
+    return int(m.group(1)) if m else None
+
+
+def newer_kicad(text, reads):
+    """The KiCad version that saved this file ("11.0") when its format is newer than
+    ``reads``, the newest one some KiCad reads: that KiCad then refuses the file.
+    None for a file it opens."""
+    m = _GENERATOR_VERSION_RE.search(text, 0, 1000)
+    return m.group(1) if m and (format_version(text) or 0) > reads else None
+
+
+def child_blocks(text, start):
+    """(head, start, end) of every block directly inside the block that opens at
+    ``start``, in file order. String-aware and independent of indentation."""
+    depth, head, child = 0, "", 0
+    for m in _SEXPR_RE.finditer(text, start):
+        c = text[m.start()]
+        if c == "(":
+            depth += 1
+            if depth == 2:
+                head, child = m.group(1), m.start()
+        elif c == ")":
+            depth -= 1
+            if depth == 1:
+                yield head, child, m.end()
+            elif depth <= 0:
+                return
+
+
+def footprint_start(fp_text):
+    """Where a .kicad_mod's (footprint ...) or (module ...) block opens, inside the
+    (kicad_footprint_lib ...) wrapper KiCad 11 writes or not. None when the text
+    is not a footprint file."""
+    m = _FILE_HEAD_RE.match(fp_text)
+    if not m:
+        return None
+    if m.group(1) != "kicad_footprint_lib":
+        return m.end()
+    return next((s for head, s, _ in child_blocks(fp_text, m.end()) if head == "footprint"), None)
+
+
+def _footprint_end(fp_text):
+    """(index of the parenthesis that closes the footprint, True when the file has
+    KiCad 11's wrapper around it)."""
+    m = _FILE_HEAD_RE.match(fp_text)
+    if m and m.group(1) == "kicad_footprint_lib":
+        start = footprint_start(fp_text)
+        if start is None:
+            raise ValueError("no footprint in its (kicad_footprint_lib ...) block")
+        return _block_end(fp_text, start) - 1, True
+    end = fp_text.rstrip().rfind(")")
+    if end < 0:
+        raise ValueError("not a footprint: no closing parenthesis")
+    return end, False
+
+
 def footprint_name(fp_text):
     """The name a .kicad_mod declares in its (footprint "X" / (module "X" head."""
-    m = re.match(r'\s*\((?:footprint|module)\s+("(?:[^"\\]|\\.)*"|[^\s()]+)', fp_text)
+    start = footprint_start(fp_text)
+    m = _NAME_RE.match(fp_text, start) if start is not None else None
     return _unquote(m.group(1)) if m else None
 
 
@@ -99,13 +168,15 @@ def model_ref_for(file_name, prefix):
     return prefix.rstrip("/") + "/" + file_name
 
 
-def _model_block(path, eol, tabs):
+def _model_block(path, eol, tabs, wrapped=False):
     if tabs:
         lines = ['\t(model %s' % _quote(path), "\t\t(offset", "\t\t\t(xyz 0 0 0)", "\t\t)",
                  "\t\t(scale", "\t\t\t(xyz 1 1 1)", "\t\t)", "\t\t(rotate", "\t\t\t(xyz 0 0 0)", "\t\t)", "\t)"]
     else:
         lines = ["  (model %s" % _quote(path), "    (offset (xyz 0 0 0))", "    (scale (xyz 1 1 1))",
                  "    (rotate (xyz 0 0 0))", "  )"]
+    if wrapped:  # one level deeper, in (kicad_footprint_lib ...)
+        lines = [("\t" if tabs else "  ") + ln for ln in lines]
     return eol.join(lines) + eol
 
 
@@ -120,15 +191,15 @@ def set_model_path(fp_text, new_path, replace=None):
     """
     found = list(_MODEL_TOKEN_RE.finditer(fp_text))
     if not found:
-        end = fp_text.rstrip().rfind(")")
-        if end < 0:
-            raise ValueError("not a footprint: no closing parenthesis")
+        end, wrapped = _footprint_end(fp_text)
         eol = eol_of(fp_text)
         tabs = "\n\t(" in fp_text
-        head = fp_text[:end]
-        if not head.endswith(("\n", "\r")):
-            head += eol
-        return head + _model_block(new_path, eol, tabs) + fp_text[end:], "insert"
+        head = fp_text[:end].rstrip(" \t")
+        if head.endswith(("\n", "\r")):
+            indent = fp_text[len(head):end]  # of the closing parenthesis, on a line of its own
+        else:
+            head, indent = fp_text[:end] + eol, ""
+        return head + _model_block(new_path, eol, tabs, wrapped) + indent + fp_text[end:], "insert"
     out, last, changed = [], 0, False
     for m in found:
         old = _unquote(m.group(1))
@@ -143,21 +214,16 @@ def set_model_path(fp_text, new_path, replace=None):
 
 def _block_end(text, start):
     """Index just past the parenthesis that closes the block opening at ``start``."""
-    depth, i, n = 0, start, len(text)
-    while i < n:
-        c = text[i]
-        if c == '"':
-            i += 1
-            while i < n and text[i] != '"':
-                i += 2 if text[i] == "\\" else 1
-        elif c == "(":
+    depth = 0
+    for m in _SEXPR_RE.finditer(text, start):
+        c = text[m.start()]
+        if c == "(":
             depth += 1
         elif c == ")":
             depth -= 1
             if depth == 0:
-                return i + 1
-        i += 1
-    raise ValueError("unbalanced (model ...) block")
+                return m.end()
+    raise ValueError("unbalanced parentheses")
 
 
 def remove_model_block(fp_text, path):
@@ -237,6 +303,7 @@ def classify_ref(ref, library):
                    macOS, not on Linux)
       missing   -> mount form but no such file
       stock     -> ${KICADn_3DMODEL_DIR}/... (KiCad's own models; not checked)
+      embedded  -> kicad-embed://... (a file inside the footprint, KiCad 9+; not checked)
       bare      -> file name only (resolves against the project folder)
       absolute  -> drive-letter, UNC or / path (machine-specific)
       other-var -> another ${VAR}/... path
@@ -257,6 +324,8 @@ def classify_ref(ref, library):
         return ("ok", rel) if same else ("case", real)
     if _STOCK_VAR_RE.match(ref):
         return "stock", None
+    if ref.startswith(_EMBEDDED_PREFIX):
+        return "embedded", None
     name = model_basename(ref)
     if ref.startswith("${"):
         kind = "other-var"
@@ -399,64 +468,50 @@ def apply_fixes(library, fixable, dry_run=False):
 # ---------------------------------------------------------------- KiCad check
 
 def _windows_install_dirs():
-    """KiCad 10 and 9 default install folders on Windows (under %ProgramFiles%)."""
+    """The default install folders of KiCad 9 and later on Windows (under
+    %ProgramFiles%), newest version first."""
     base = os.environ.get("ProgramFiles") or os.path.join(os.environ.get("SystemDrive", "C:") + os.sep,
                                                           "Program Files")
-    return [os.path.join(base, "KiCad", v, "bin") for v in ("10.0", "9.0")]
+    return [str(d / "bin") for d in libstock.versions_in(os.path.join(base, "KiCad"))
+            if int(d.name.split(".")[0]) >= 9]
 
 
 def find_kicad(kicad_bin=None):
-    """Return (kicad_cli, kicad_python) or raise RuntimeError.
+    """Return the path of kicad-cli or raise RuntimeError.
 
     ``kicad_bin`` (--kicad-bin) or, failing that, ``$KICAD_BIN`` is
     authoritative: when either is set only that folder is used, and an error
     is raised when it holds no kicad-cli (so ``KICAD_BIN=/nonexistent`` hides
-    any installed KiCad). Without them: the KiCad 10 / 9 default install
-    folders on Windows, then kicad-cli on PATH. The folder must also hold a
-    Python with pcbnew (KiCad's own, as on Windows), or this interpreter must
-    import pcbnew."""
-    exe = ".exe" if os.name == "nt" else ""
-    explicit = [(kicad_bin, "--kicad-bin"), (os.environ.get("KICAD_BIN"), "KICAD_BIN")]
-    named = next(((d, what) for d, what in explicit if d), None)
-    if named:
-        d, what = named
-        if not os.path.isfile(os.path.join(d, "kicad-cli" + exe)):
-            raise RuntimeError("no kicad-cli in %s %s" % (what, d))
-        cands = [d]
-    else:
-        cands = _windows_install_dirs() if os.name == "nt" else []
-        on_path = shutil.which("kicad-cli")
-        if on_path:
-            cands.append(os.path.dirname(on_path))
-    no_python = None
-    for d in cands:
-        cli = os.path.join(d, "kicad-cli" + exe)
-        if not os.path.isfile(cli):
-            continue
-        py = os.path.join(d, "python" + exe)
-        if os.path.isfile(py):
-            return cli, py
-        try:
-            import pcbnew  # noqa: F401
-            return cli, sys.executable
-        except ImportError:
-            no_python = d
-    if no_python:
-        raise RuntimeError("kicad-cli found in %s, but no Python with pcbnew next to it, and this Python "
-                           "cannot import pcbnew: run the tool with KiCad's Python, or point --kicad-bin / "
-                           "KICAD_BIN at a folder holding both" % no_python)
+    any installed KiCad). Without them: the default install folders on Windows
+    (KiCad 9 and later, newest first), then kicad-cli on PATH."""
+    exe = "kicad-cli.exe" if os.name == "nt" else "kicad-cli"
+    for d, what in ((kicad_bin, "--kicad-bin"), (os.environ.get("KICAD_BIN"), "KICAD_BIN")):
+        if d:
+            cli = os.path.join(d, exe)
+            if not os.path.isfile(cli):
+                raise RuntimeError("no kicad-cli in %s %s" % (what, d))
+            return cli
+    for d in _windows_install_dirs() if os.name == "nt" else []:
+        cli = os.path.join(d, exe)
+        if os.path.isfile(cli):
+            return cli
+    cli = shutil.which("kicad-cli")
+    if cli:
+        return cli
     raise RuntimeError("KiCad not found: pass --kicad-bin <KiCad bin folder> or set KICAD_BIN")
 
 
 def verify_in_kicad(footprint_paths, library_roots, kicad_bin=None, keep_dir=None, timeout=600,
                     library_mount=None):
-    """Load each footprint into one throwaway board under KiCad and export STEP;
-    return the helper's JSON report (see kicad_lib_verify.py).
+    """Load each footprint in KiCad, put their models on one throwaway board and
+    export it as STEP; return the report of kicad_lib_verify.verify().
 
     footprint_paths must sit in folders named *.pretty. library_roots are
     searched in order for ``<library_mount>/<rel>`` model files.
     library_mount defaults to the default mount of the last library root."""
-    cli, py = find_kicad(kicad_bin)
+    import kicad_lib_verify  # it imports this module
+
+    cli = find_kicad(kicad_bin)
     if not footprint_paths:  # e.g. a symbol-only zip: nothing to load
         return {"kicad_version": None, "kicad_cli_exit": None, "checked": 0, "loaded": [], "failed": [],
                 "no_body": [], "no_model": [], "load_errors": [], "log": []}
@@ -464,27 +519,10 @@ def verify_in_kicad(footprint_paths, library_roots, kicad_bin=None, keep_dir=Non
         if not library_roots:
             raise ValueError("library_mount is needed when no library root is given")
         library_mount = libcfg.LibraryConfig(library_roots[-1]).library_mount
-    helper = Path(__file__).resolve().parent / "kicad_lib_verify.py"
-    work = keep_dir or tempfile.mkdtemp(prefix="kpi_3d_verify_")
-    os.makedirs(work, exist_ok=True)
-    # The footprint list goes in a file: 100+ absolute paths overflow the
-    # Windows command line (WinError 206).
-    listing = os.path.join(str(work), "footprints.txt")
-    with open(listing, "w", encoding="utf-8") as fh:
-        fh.write("\n".join(str(Path(p).resolve()) for p in footprint_paths) + "\n")
-    args = [py, "-I", str(helper), "--kicad-cli", cli, "--work", str(work), "--mount", library_mount,
-            "--list", listing]
-    for r in library_roots:
-        args += ["--lib-root", str(Path(r).resolve())]
+    work = str(keep_dir or tempfile.mkdtemp(prefix="kpi_3d_verify_"))
     try:
-        r = subprocess.run(args, capture_output=True, text=True, encoding="utf-8", errors="replace",
-                           timeout=timeout)
-    except (OSError, subprocess.SubprocessError) as exc:
-        raise RuntimeError("KiCad check could not run: %s" % exc)
-    try:
-        report = json.loads(r.stdout)
-    except ValueError:
-        raise RuntimeError("KiCad check failed (exit %d): %s" % (r.returncode, (r.stderr or r.stdout)[-2000:]))
-    if keep_dir is None:
-        shutil.rmtree(work, ignore_errors=True)
-    return report
+        return kicad_lib_verify.verify(cli, [str(Path(p).resolve()) for p in footprint_paths],
+                                       [str(Path(r).resolve()) for r in library_roots], library_mount, work, timeout)
+    finally:
+        if keep_dir is None:
+            shutil.rmtree(work, ignore_errors=True)

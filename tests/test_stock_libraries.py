@@ -2,8 +2,8 @@
 --migrate-schematic leaves their parts alone: the project's sym-lib-table,
 KiCad's global one (with KiCad 10's nested default table), the installed
 symbols folder, and the stock_symbol_libraries list. Every KiCad here is made
-up under a scratch folder; one test also checks the default list against a
-real KiCad when one is installed."""
+up under a scratch folder; two tests also check the default list and the
+detection against a real KiCad when one is installed."""
 import json
 import tempfile
 import unittest
@@ -161,9 +161,24 @@ class Defaults(unittest.TestCase):
     def test_default_names_exist_in_the_installed_kicad(self):
         dirs = libstock.symbol_dirs(H.clean_env())
         if not dirs:
-            self.skipTest("no KiCad symbols folder on this computer")
+            H.skip_without_kicad(self, "no KiCad symbols folder on this computer")
         missing = [n for n in libcfg.DEFAULT_STOCK_SYMBOL_LIBRARIES if not (dirs[0] / (n + ".kicad_sym")).is_file()]
         self.assertEqual(missing, [], dirs[0])
+
+    def test_installed_kicad_default_table_is_stock(self):
+        # KiCad's own list of libraries, reached as its settings do: through a table that nests it.
+        dirs = libstock.symbol_dirs(H.clean_env())
+        template = dirs[0].parent / "template" / "sym-lib-table" if dirs else None
+        if not dirs or not template.is_file():
+            H.skip_without_kicad(self, "no KiCad library templates on this computer")
+        with tempfile.TemporaryDirectory() as d:
+            H.write_eol(Path(d) / "9.0" / "sym-lib-table",
+                        H.lib_table("sym", [("KiCad", template.as_posix(), "Table")]))
+            stock = libstock.StockSymbolLibraries.detect(environ=H.clean_env({"KICAD_CONFIG_HOME": d}))
+        self.assertEqual([n for n in libcfg.DEFAULT_STOCK_SYMBOL_LIBRARIES if n not in stock.global_table], [])
+        self.assertEqual(set(stock.global_table), stock.installed)
+        stock.symbol_dirs, stock._installed = [], None  # from the table alone
+        self.assertEqual([n for n in stock.global_table if not stock.is_stock(n)], [])
 
     def test_examples_hold_the_default_list(self):
         example = json.loads((H.REPO / "examples" / "kicad-part-importer.json").read_text(encoding="utf-8"))

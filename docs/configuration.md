@@ -121,7 +121,7 @@ config file it read (`config_file`) and how it found the library root
 | `library_mount` | `${VAR}` or `${VAR}/path` | `${KIPRJMOD}/<path from project_dir to the library root>` | `--library-mount` | `KICAD_PART_IMPORTER_LIBRARY_MOUNT` |
 | `model_prefix` | string | `<library_mount>/<model_dir>` | `--model-prefix` | `KICAD_PART_IMPORTER_MODEL_PREFIX` |
 | `categories` | list of keys or tables | the 13 below | (file only) | (file only) |
-| `stock_symbol_libraries` | list of strings | KiCad 10's most used libraries (below) | (file only) | (file only) |
+| `stock_symbol_libraries` | list of strings | KiCad's most used libraries (below) | (file only) | (file only) |
 | `git_commit` | boolean | `false` | `--commit` / `--no-commit` | `KICAD_PART_IMPORTER_GIT_COMMIT` |
 | `git_push` | boolean | `false` | `--push` / `--no-push` | `KICAD_PART_IMPORTER_GIT_PUSH` |
 | `git_message_prefix` | string | `""` | (none) | `KICAD_PART_IMPORTER_GIT_MESSAGE_PREFIX` |
@@ -202,8 +202,8 @@ which it finds on the computer:
   project table decides: a project library called `Device` that points at
   the project's own file is migrated like any other;
 - a library the project table does not list, when KiCad's global
-  `sym-lib-table` lists it that way (the default table that KiCad 10's
-  global table nests included), or when KiCad's symbols folder holds
+  `sym-lib-table` lists it that way (the default table that KiCad 10's or
+  11's global table nests included), or when KiCad's symbols folder holds
   `<name>.kicad_sym` (or a `<name>.kicad_symdir` folder).
 
 KiCad's symbols folder is the one `KICAD10_SYMBOL_DIR` (or another
@@ -220,8 +220,8 @@ version, newest first.
 The list is for the rest: your own libraries whose parts a schematic should
 keep using, and KiCad's libraries on a computer where the tool finds no
 KiCad (a CI runner, say). A library on the list is left alone whatever the
-tables say. Setting the list replaces the default, which is KiCad 10's most
-used libraries (each also in KiCad 9): `Device`, `power`, `Connector`,
+tables say. Setting the list replaces the default, which is KiCad's most used
+libraries (each in KiCad 9, 10 and 11): `Device`, `power`, `Connector`,
 `Connector_Generic`, `Switch`, `Jumper`, `Diode`, `LED`, `Transistor_BJT`,
 `Transistor_FET`, `Reference_Voltage`, `Analog_ADC`, `Analog_DAC`,
 `Amplifier_Operational`, `Interface_USB`, `Timer`, `Regulator_Linear`,

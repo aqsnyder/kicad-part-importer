@@ -308,6 +308,17 @@ old library: point those parts at the category's symbol in KiCad's
 Schematic Editor (the *Change Symbols* dialog sets a symbol's library link),
 or remove the symbol from the category and run the migration again.
 
+The same summary and exit code follow a derived symbol whose base symbol is
+not in the category yet:
+
+```text
+⚠ DEMOREG-3V3 is derived from DEMOREG-5V0, which is not in lib_power_management; not copied (copy DEMOREG-5V0 there first)
+```
+
+KiCad cannot open a library that holds a derived symbol without its base.
+Migrate the old library with `--migrate` and choose the same category for
+both; the tool asks for the base first.
+
 ### A KiCad part is not left alone
 
 `--migrate-schematic` says which libraries it leaves alone:
@@ -344,21 +355,12 @@ $ KICAD_BIN=/nonexistent kicad-part-importer --check-3d --verify-3d
 ✗ no kicad-cli in KICAD_BIN /nonexistent
 ```
 
-Exit code 2, before anything is written. `--verify-3d` needs `kicad-cli`
-and a Python that imports `pcbnew`. On Windows the default KiCad 10 / 9
-install is found by itself. On Linux, `kicad-cli` must be on `PATH` and the
-tool must run with a Python that imports `pcbnew` (a virtual environment
-created with `--system-site-packages`). When `KICAD_BIN` or `--kicad-bin` is
-set, only that folder is used. A stale `KICAD_BIN` in your shell profile
-therefore hides an installed KiCad; unset it. See
-[3d-models.md](3d-models.md#requirements-and-how-kicad-is-found).
-
-If the tool finds `kicad-cli` but no Python with `pcbnew`, it says so:
-
-```text
-$ kicad-part-importer --check-3d --verify-3d --kicad-bin /tmp/demo2/fake-kicad-bin
-✗ kicad-cli found in /tmp/demo2/fake-kicad-bin, but no Python with pcbnew next to it, and this Python cannot import pcbnew: run the tool with KiCad's Python, or point --kicad-bin / KICAD_BIN at a folder holding both
-```
+Exit code 2, before anything is written. `--verify-3d` needs `kicad-cli`. On
+Windows the newest KiCad in the default install folder is found by itself. On
+Linux and macOS, `kicad-cli` must be on `PATH`, or `--kicad-bin` must name its
+folder. When `KICAD_BIN` or `--kicad-bin` is set, only that folder is used. A
+stale `KICAD_BIN` in your shell profile therefore hides an installed KiCad;
+unset it. See [3d-models.md](3d-models.md#requirements-and-how-kicad-is-found).
 
 ### `File not found` from `--verify-3d`
 
@@ -375,13 +377,29 @@ rewrites it when the file is in the library. See
 
 ```text
 ✗ KiCad could not load SOD_BROKEN.kicad_mod: FootprintLoad returned None
-3D check: 1 loaded, 0 with a model that did not load, 0 without a model, 1 that KiCad could not load (KiCad 10.0.7)
+3D check: 1 loaded, 0 with a model that did not load, 0 without a model, 1 that KiCad could not load (KiCad 10.0.9)
 ```
 
-Exit code 1, even when every model path is fine. KiCad's `pcbnew` could not
-read the footprint file at all (a syntax error, an unknown token, a format
-newer than your KiCad), so its model could not be checked either. Open it in
-the Footprint Editor, fix or re-save it, and run the check again.
+Exit code 1, even when every model path is fine. KiCad could not read the
+footprint file at all (a syntax error, an unknown token), so its model could
+not be checked either. Open it in the Footprint Editor, fix or re-save it, and
+run the check again. When the line says `saved by KiCad 11.0, which KiCad
+10.0.9 cannot read`, run the check with that newer KiCad.
+
+### `KiCad could not read the model` from `--verify-3d`
+
+```text
+✗ 3D model did not load: SOD_DEMO.kicad_mod: KiCad could not read the model: ${KIPRJMOD}/my_kicad_library/3d_models/DEMOTVS5.stpz
+```
+
+Exit code 1. The file is there, but KiCad's STEP export has no body for it, and
+no message of KiCad's names it. Here a web page was saved as a `.stpz` file.
+Download the model again. A path that starts with `kicad-embed://` is a model
+stored inside the footprint: replace it in the Footprint Editor. When the line
+says `one of` several models, the footprint got a body from the others.
+
+A line that starts with `KiCad check failed` means that `kicad-cli` itself
+stopped, so there is no result. Its own message follows.
 
 ### `--check-3d` is clean but KiCad shows no body
 
@@ -395,7 +413,8 @@ the Footprint Editor, fix or re-save it, and run the check again.
 - **A `${VAR}` mount that is not defined in KiCad.** Define it under
   *Preferences > Configure Paths* on every machine.
 - **The file is not a readable model.** `--verify-3d` reports it as
-  `not a readable model file`. Download the model again.
+  `not a readable model file` or `KiCad could not read the model`. Download
+  the model again.
 
 ### Works on Windows, fails on Linux
 
@@ -425,10 +444,23 @@ rewrites them to the real spelling.
 **Does the tool download parts?** No. It works on zips you have already
 downloaded, under each vendor's terms, and never contacts a server.
 
-**Which KiCad versions?** Footprints in the KiCad 5 and later formats, and
-symbol libraries in the KiCad 6+ `.kicad_sym` format (KiCad 5 `.lib` files
-are ignored). `--verify-3d` is tested with KiCad 10.0.7 and also finds
-KiCad 9. Without `--verify-3d`, KiCad does not need to be installed.
+**Which KiCad versions?** KiCad 9, 10 and 11; tested with 9.0.9, 10.0.9 and
+11.0.0 RC1. Vendor files can be older: footprints in the KiCad 5 and later
+formats, and symbol libraries in the KiCad 6+ `.kicad_sym` format (KiCad 5
+`.lib` files are ignored). Files saved by KiCad 11 work too. Without
+`--verify-3d`, KiCad does not need to be installed.
+
+**Can a team mix KiCad versions?** The oldest one decides. The tool keeps
+every vendor file in its own format, and warns when a symbol or footprint is
+too new for KiCad 9:
+
+```text
+⚠ the symbols were saved by KiCad 10 or newer; KiCad 9 cannot open lib_protection.kicad_sym with them in it
+⚠ footprint SOD_DEMO: saved by KiCad 10 or newer; KiCad 9 cannot open such a file
+```
+
+The same happens when somebody saves the library in a newer KiCad: that
+rewrites the file in the newer format.
 
 **Is the vendor zip changed?** Never. It is deleted only with
 `--delete-zip` after a clean import, or when you answer `y` in the

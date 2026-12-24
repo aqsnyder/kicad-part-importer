@@ -388,6 +388,20 @@ class ProjectTables(ScratchDirCase):
                           ")\n" % head).replace("\n", eol))
         return project
 
+    def test_a_table_closed_on_its_last_entry(self):
+        project = self.t / "board"
+        project.mkdir()
+        for name, head in (("sym-lib-table", "sym_lib_table"), ("fp-lib-table", "fp_lib_table")):
+            (project / name).write_text('(%s (version 7)\n  (lib (name "A")(type "KiCad")(uri "a")))\n' % head,
+                                        encoding="utf-8")
+        lib = H.make_library(project / "partlib")
+        r = H.run_importer("--library", lib, "--add-to-project", stdin="5\n")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        for name in ("sym-lib-table", "fp-lib-table"):
+            text = (project / name).read_text(encoding="utf-8")
+            self.assertRegex(text, r'\(uri "a"\)\)\n  \(lib \(name "lib_power_management"\).*\)\)\n\)\n$')
+            self.assertEqual(text.count("("), text.count(")"))
+
     def test_running_twice_adds_nothing_twice(self):
         project = self.make_project()
         lib = H.make_library(project / "partlib")

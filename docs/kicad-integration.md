@@ -73,7 +73,7 @@ $ cat ../fp-lib-table
 
 The edit is a text edit that expects KiCad's own formatting (one `(lib ...)`
 per line), and keeps the file's line endings. KiCad reloads the tables when
-the project is next opened.
+the project is next opened. KiCad 9, 10 and 11 all read the entries.
 
 For KiCad's *global* tables (all projects on a machine), add the libraries
 in KiCad's library manager instead, using the same `${VAR}/...` paths as

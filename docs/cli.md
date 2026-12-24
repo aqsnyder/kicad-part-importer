@@ -101,7 +101,7 @@ wrong place (see [troubleshooting](troubleshooting.md#not-a-part-library)).
 | Option | Environment variable | Default | Description |
 |---|---|---|---|
 | `--verify-3d` | - | off | Load the imported or checked footprints in KiCad (kicad-cli STEP export) and report every model that does not load. |
-| `--kicad-bin DIR` | `KICAD_BIN` | the KiCad 10 / 9 install on Windows, then kicad-cli on PATH | KiCad's bin folder, holding kicad-cli. When given, nothing else is searched. |
+| `--kicad-bin DIR` | `KICAD_BIN` | the newest KiCad install on Windows, then kicad-cli on PATH | KiCad's bin folder, holding kicad-cli. When given, nothing else is searched. |
 | `--check-3d` | - | off | Check every footprint's 3D model path in the category footprint libraries; exit 1 while problems remain. Never commits. |
 | `--fix-3d` | - | off | With --check-3d: rewrite fixable paths to the library form (or remove a dead duplicate reference). |
 | `--all-footprint-libs` | - | off | With --check-3d: check every .pretty in the footprint folder, not only the category libraries. |
@@ -148,7 +148,7 @@ wrong place (see [troubleshooting](troubleshooting.md#not-a-part-library)).
 | `KICAD_PART_IMPORTER_GIT_PUSH` | `git_push` | `false` (same values) |
 | `KICAD_PART_IMPORTER_GIT_MESSAGE_PREFIX` | `git_message_prefix` | empty |
 | `KICAD_PART_IMPORTER_CONFIG` | config file to read (like `--config`) | `kicad-part-importer.toml` / `.json` in the library root |
-| `KICAD_BIN` | KiCad's `bin` folder (like `--kicad-bin`) | default KiCad 10 / 9 install on Windows, then `kicad-cli` on `PATH` |
+| `KICAD_BIN` | KiCad's `bin` folder (like `--kicad-bin`) | the newest KiCad install (9 or later) on Windows, then `kicad-cli` on `PATH` |
 
 ### Full `--help`
 
@@ -208,8 +208,8 @@ zip import without prompts (any of these makes the import a planned run):
 3D models:
   --verify-3d           Load the imported or checked footprints in KiCad (kicad-cli STEP export)
                         and report every model that does not load
-  --kicad-bin DIR       KiCad's bin folder, holding kicad-cli (env KICAD_BIN; default: the KiCad
-                        10 / 9 install on Windows, then kicad-cli on PATH). When given, nothing
+  --kicad-bin DIR       KiCad's bin folder, holding kicad-cli (env KICAD_BIN; default: the newest
+                        KiCad install on Windows, then kicad-cli on PATH). When given, nothing
                         else is searched
   --check-3d            Check every footprint's 3D model path in the category footprint libraries;
                         exit 1 while problems remain. Never commits
