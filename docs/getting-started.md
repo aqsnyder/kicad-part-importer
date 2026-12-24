@@ -23,7 +23,7 @@ which loads footprints in KiCad to prove their models load.
 pip install git+https://github.com/aqsnyder/kicad-part-importer
 
 # A fixed release (recommended for teams; see private-library.md)
-pip install "git+https://github.com/aqsnyder/kicad-part-importer@v0.1.0"
+pip install "git+https://github.com/aqsnyder/kicad-part-importer@v0.2.0"
 
 # From a checkout
 git clone https://github.com/aqsnyder/kicad-part-importer
@@ -35,9 +35,10 @@ well and keeps the tool in its own environment. On Python 3.9 and 3.10 the
 install pulls in `tomli` to read TOML config files. Nothing else is
 installed.
 
-You can also run the tool without installing it. The four modules
-(`kicad_part_importer.py`, `kicad_lib_3d.py`, `kicad_lib_config.py` and
-`kicad_lib_verify.py`) must stay together in one folder:
+You can also run the tool without installing it. The five modules
+(`kicad_part_importer.py`, `kicad_lib_3d.py`, `kicad_lib_config.py`,
+`kicad_lib_stock.py` and `kicad_lib_verify.py`) must stay together in one
+folder:
 
 ```bash
 python path/to/kicad_part_importer.py --version
@@ -47,7 +48,7 @@ Check the install:
 
 ```text
 $ kicad-part-importer --version
-kicad-part-importer 0.1.0
+kicad-part-importer 0.2.0
 ```
 
 ## 2. Create a library

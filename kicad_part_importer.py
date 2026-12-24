@@ -45,6 +45,7 @@ Configuration (see docs/configuration.md): --library DIR, --config FILE,
 import os
 import sys
 import re
+import math
 import zipfile
 import zlib
 import shutil
@@ -63,12 +64,22 @@ if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 import kicad_lib_3d as lib3d  # noqa: E402
 import kicad_lib_config as libcfg  # noqa: E402
+import kicad_lib_stock as libstock  # noqa: E402
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 EXIT_OK, EXIT_FAIL, EXIT_USAGE, EXIT_REFUSED = 0, 1, 2, 3
 
 EMPTY_SYMBOL_LIBRARY = '(kicad_symbol_lib (version 20211014) (generator kicad_symbol_editor)\n)'
+
+# File formats: the newest ones KiCad 9 reads, the last one before KiCad 7 (in a library
+# with such a header, KiCad turns every arc over 180 degrees into a shorter one), and the
+# first one in which "~" no longer stands for an empty text (KiCad 10).
+KICAD_9_SYMBOLS, KICAD_9_FOOTPRINTS = 20241209, 20241229
+_KICAD_6_ARCS, _PLAIN_TILDE = 20230121, 20250318
+
+_ARC_RE = re.compile(r'\(arc\b[^()]*(?:\(\s*(?:start|mid|end)\s[^()]*\)\s*){3}')
+_ARC_POINT_RE = re.compile(r'\(\s*(start|mid|end)\s+([^\s()]+)\s+([^\s()]+)\s*\)')
 
 
 class NoAnswer(Exception):
@@ -122,6 +133,74 @@ def _write_kicad_text(path, text, eol='\n'):
     file keeps its line endings on Windows instead of turning into CRLF."""
     text = text.replace('\r\n', '\n')
     lib3d.write_text(path, text if eol == '\n' else text.replace('\n', eol))
+
+
+def _short_arc(m) -> str:
+    """The arc of an _ARC_RE match as KiCad shows it in a library from before KiCad 7. An
+    arc over 180 degrees becomes one of 360 degrees less its angle, with the same radius
+    and ends, always on the same side of the line from start to end. The steps (whole
+    units of 0.1 um, Y down, a rounded center, the order of the sums) are KiCad's, to
+    make the same choice near 180 degrees (SCH_IO_KICAD_SEXPR_PARSER::parseSymbolArc()).
+    For a half circle off the 0.1 um grid the last digit of a sum decides, so KiCad can
+    still choose the other side."""
+    points = {k: complex(round(float(x) * 1e4), round(float(y) * -1e4))
+              for k, x, y in _ARC_POINT_RE.findall(m.group())}
+    if len(points) < 3:
+        return m.group()
+    start, mid, end = points['start'], points['mid'], points['end']
+    a, b = mid - start, end - start
+    cross = a.real * b.imag - a.imag * b.real
+    if not cross:  # a straight line
+        return m.group()
+    center = start + 1j * (a * abs(b) ** 2 - b * abs(a) ** 2) / (2 * cross)
+    center = complex(*(int(v + math.copysign(0.5, v)) for v in (center.real, center.imag)))
+    first, last = [math.atan2(p.imag, p.real) / (math.pi / 180)
+                   for p in ((start - center, end - center) if cross > 0 else (end - center, start - center))]
+    last += 360 if last < first else 0
+    if last - first <= 180:
+        return m.group()
+    chord = (start + end) / 2
+    mid = chord + 1j * b / abs(b) * (abs(start - center) - abs(chord - center))
+    x, y = round(mid.real) / 1e4, round(-mid.imag) / 1e4
+    return re.sub(r'\(\s*mid\s[^()]*\)', f'(mid {x} {y})', m.group())
+
+
+def _fit_symbols(symbols: str, version: Optional[int], target_version: Optional[int]) -> str:
+    """symbols (text of a library in format ``version``) as they must read in a library
+    in format ``target_version`` to look the same. An empty pin name or field that an
+    older KiCad wrote as "~" would show a "~" in a library KiCad 10 or later has saved,
+    and an arc over 180 degrees reads in another way since KiCad 7 (see _short_arc())."""
+    if version and version < _PLAIN_TILDE <= (target_version or 0):
+        symbols = re.sub(r'(\((?:name|number|property\s+"(?:[^"\\]|\\.)*")\s+)"~"', r'\1""', symbols)
+    if version and version <= _KICAD_6_ARCS < (target_version or 0):
+        symbols = _ARC_RE.sub(_short_arc, symbols)
+    return symbols
+
+
+def _base_symbol(symbol_content: str) -> Optional[str]:
+    """The name of the symbol this one is derived from ((extends "...")), or None."""
+    m = re.search(r'\(extends\s+"((?:[^"\\]|\\.)*)"', symbol_content)
+    return m.group(1) if m else None
+
+
+def _bases_first(bases: Dict) -> List:
+    """The keys of ``bases`` ({symbol: the symbol it is derived from, or None}) in their
+    order, except that a symbol comes after its base when that is among them."""
+    order, seen = [], set()
+
+    def add(key):
+        if key in bases and key not in seen:
+            seen.add(key)
+            add(bases[key])
+            order.append(key)
+
+    for key in bases:
+        add(key)
+    return order
+
+
+def _footprint_note(names: List[str]) -> str:
+    return "footprint %s: saved by KiCad 10 or newer; KiCad 9 cannot open such a file" % ', '.join(names)
 
 
 def _not_utf8(name, exc) -> str:
@@ -199,11 +278,13 @@ def _guard_console_encoding():
 class LibraryManager:
     """Manages a categorized KiCad library: imports, 3D models, project tables, git."""
 
-    def __init__(self, base_path: str = None, config: Optional[libcfg.LibraryConfig] = None):
+    def __init__(self, base_path: str = None, config: Optional[libcfg.LibraryConfig] = None,
+                 stock: Optional[libstock.StockSymbolLibraries] = None):
         """Initialize the library manager with a library root, or a full configuration.
 
         base_path alone uses the default layout and naming for that root (the
-        current directory when neither is given)."""
+        current directory when neither is given). stock decides which symbol
+        libraries are KiCad's own (default: detected on first use)."""
         if config is None:
             config = libcfg.LibraryConfig(base_path if base_path is not None else Path.cwd())
         elif base_path is not None and Path(base_path).resolve() != Path(config.library_root).resolve():
@@ -224,6 +305,8 @@ class LibraryManager:
         self.written = set()
         self.project_written = set()
         self.git_ignored = []  # of the last commit's paths, those git ignores (left out of it)
+        self._stock = stock  # see stock_libraries()
+        self._noted = set()  # what _kicad_9_note() and _note_footprint() have told about
 
     def _record_write(self, path, project=False) -> None:
         (self.project_written if project else self.written).add(Path(os.path.abspath(str(path))))
@@ -326,6 +409,48 @@ class LibraryManager:
 
         return categorized
 
+    def _kicad_9_note(self, target: Path, version: Optional[int], have: Optional[int]) -> Optional[str]:
+        """What to tell, once per run and library, when symbols in format ``version``
+        go into ``target`` (now in format ``have``) and are too new for KiCad 9."""
+        if (version or 0) <= KICAD_9_SYMBOLS or (have or 0) > KICAD_9_SYMBOLS or target in self._noted:
+            return None
+        self._noted.add(target)
+        return f"the symbols were saved by KiCad 10 or newer; KiCad 9 cannot open {target.name} with them in it"
+
+    def _note_footprint(self, target: Path) -> None:
+        """Say, once per run and file, that a copied footprint is too new for KiCad 9
+        (the planned import says it in the plan)."""
+        with open(target, encoding='utf-8', errors='replace') as fh:
+            too_new = lib3d.newer_kicad(fh.read(1000), KICAD_9_FOOTPRINTS)
+        if too_new and target not in self._noted:
+            self._noted.add(target)
+            print(f"⚠ {_footprint_note([target.stem])}")
+
+    def _append_symbols(self, target: Path, symbols: str, version: Optional[int]) -> None:
+        """Put symbols (text, from a library file in format ``version``) into the
+        category library ``target``, which keeps its line endings and its header. Only a
+        library from before KiCad 7 that gets an arc over 180 degrees from a newer file has
+        its header raised to that file's format, never above what KiCad 9 reads, and its own
+        arcs fitted to it."""
+        content, eol = _read_kicad_text(target) if target.exists() else ('', '\n')
+        content = content.strip() or EMPTY_SYMBOL_LIBRARY
+        gap = '' if content == EMPTY_SYMBOL_LIBRARY else '\n'
+        have = lib3d.format_version(content)
+        note = self._kicad_9_note(target, version, have)
+        if note:
+            print(f"⚠ {note}")
+        if version and have and version > _KICAD_6_ARCS >= have and _ARC_RE.sub(_short_arc, symbols) != symbols:
+            raised = min(version, KICAD_9_SYMBOLS)
+            content = _fit_symbols(content, have, raised).replace(str(have), str(raised), 1)
+            have = raised
+        symbols = _fit_symbols(symbols, version, have)
+        if content.endswith(')'):  # put them before the parenthesis that closes the library
+            content = f"{content[:-1]}{gap}{symbols}\n)"
+        else:
+            content = f"{content}\n{symbols}"
+        _write_kicad_text(target, content, eol)
+        self._record_write(target)
+
     def add_symbol_to_library(self, symbol_file: Path, library_key: str) -> bool:
         """Add symbol to the specified library"""
         try:
@@ -357,32 +482,7 @@ class LibraryManager:
                 # This might be a single symbol, use it as-is
                 symbols_to_add = symbol_content
 
-            # Read existing library content
-            existing_content = ""
-            eol = '\n'
-            if target_sym_file.exists():
-                existing_content, eol = _read_kicad_text(target_sym_file)
-                existing_content = existing_content.strip()
-
-            # Prepare the updated library content
-            if existing_content and existing_content != EMPTY_SYMBOL_LIBRARY:
-                # Library already exists and has content, add symbols before the closing parenthesis
-                if existing_content.endswith(')'):
-                    # Remove the closing parenthesis, add symbols, then add it back
-                    content_without_close = existing_content[:-1]
-                    updated_content = f"{content_without_close}\n{symbols_to_add}\n)"
-                else:
-                    # Fallback: just append
-                    updated_content = f"{existing_content}\n{symbols_to_add}"
-            else:
-                # Create new library with proper structure
-                updated_content = f"""(kicad_symbol_lib (version 20211014) (generator kicad_symbol_editor)
-{symbols_to_add}
-)"""
-
-            # Write the updated content (keeping the library file's line endings)
-            _write_kicad_text(target_sym_file, updated_content, eol)
-            self._record_write(target_sym_file)
+            self._append_symbols(target_sym_file, symbols_to_add, lib3d.format_version(symbol_content))
 
             print(f"✓ Added symbol(s) from {symbol_file.name} to {library_key}")
             return True
@@ -401,6 +501,7 @@ class LibraryManager:
             self._copy_file(footprint_file, target_file)
 
             print(f"✓ Added footprint {footprint_file.name} to {library_key}")
+            self._note_footprint(target_file)
             return True
 
         except Exception as e:
@@ -550,18 +651,16 @@ class LibraryManager:
                 print(f"  - No new {kind} libraries to add")
                 return True
             if table_content.strip():
-                # Insert the new entries before the line that closes the table
-                lines = table_content.split('\n')
-                last_closing_idx = -1
-                for i in range(len(lines) - 1, -1, -1):
-                    if ')' in lines[i] and not lines[i].strip().startswith('('):
-                        last_closing_idx = i
-                        break
-                if last_closing_idx >= 0:
-                    lines[last_closing_idx:last_closing_idx] = new_entries
+                # Insert the new entries before the parenthesis that closes the table, or before its line
+                close = table_content.rfind(')')
+                if close < 0:
+                    raise ValueError("it has no closing parenthesis")
+                line = table_content.rfind('\n', 0, close) + 1
+                added = '\n'.join(new_entries) + '\n'
+                if table_content[line:close].strip():
+                    text = table_content[:close] + '\n' + added + table_content[close:]
                 else:
-                    lines.extend([''] + new_entries)
-                text = '\n'.join(lines)
+                    text = table_content[:line] + added + table_content[line:]
             else:
                 head = 'sym_lib_table' if is_sym else 'fp_lib_table'
                 text = f"({head}\n  (version 7)\n" + '\n'.join(new_entries) + "\n)\n"
@@ -778,12 +877,21 @@ class LibraryManager:
         p = self.lib_sym_path / self.libraries[library_key]['sym_file']
         return p.exists() and name in _top_level_symbol_names(_read_kicad_text(p)[0])
 
-    def _migrate_symbol_blocks(self, symbols: List[str], counts: Dict[str, int]) -> None:
+    def _missing_parent(self, symbol_content: str, library_key: str) -> Optional[str]:
+        """The symbol this one is derived from, when the category's library does not
+        hold it: KiCad cannot open a library with such a symbol."""
+        base = _base_symbol(symbol_content)
+        return base if base and not self._symbol_exists_in(base, library_key) else None
+
+    def _migrate_symbol_blocks(self, symbols: List[str], counts: Dict[str, int],
+                               version: Optional[int] = None) -> None:
         """Ask for each symbol's category and copy it there, with the footprint it
-        names. A symbol whose name the category library already has is not
-        copied again. Adds to counts['copied'] / counts['failed']; raises
-        NoAnswer when a prompt gets no answer."""
-        for symbol_content in symbols:
+        names. A derived symbol comes after its base. A symbol whose name the
+        category library already has is not copied again. Adds to counts['copied'] /
+        counts['failed']; raises NoAnswer when a prompt gets no answer."""
+        index = {self.extract_symbol_info(s)['name']: i for i, s in enumerate(symbols)}
+        for i in _bases_first({i: index.get(_base_symbol(s)) for i, s in enumerate(symbols)}):
+            symbol_content = symbols[i]
             try:
                 symbol_info = self.extract_symbol_info(symbol_content)
                 name = symbol_info['name']
@@ -807,8 +915,15 @@ class LibraryManager:
                     counts['failed'] += 1
                     continue
 
+                parent = self._missing_parent(symbol_content, selected_library)
+                if parent:
+                    print(f"  ⚠ {name} is derived from {parent}, which is not in "
+                          f"{self.libraries[selected_library]['name']}; not copied (copy {parent} there first)")
+                    counts['failed'] += 1
+                    continue
+
                 # Add symbol to selected library
-                if not self.add_symbol_to_library_direct(symbol_content, selected_library):
+                if not self.add_symbol_to_library_direct(symbol_content, selected_library, version):
                     print(f"  ✗ Failed to add {name}")
                     counts['failed'] += 1
                     continue
@@ -849,7 +964,7 @@ class LibraryManager:
             return True
 
         print(f"  Found {len(symbols)} symbol(s)")
-        self._migrate_symbol_blocks(symbols, counts)
+        self._migrate_symbol_blocks(symbols, counts, lib3d.format_version(content))
         return True
 
     @staticmethod
@@ -980,36 +1095,14 @@ class LibraryManager:
 
         return symbols
 
-    def add_symbol_to_library_direct(self, symbol_content: str, library_key: str) -> bool:
-        """Add symbol directly to library (for migration)"""
+    def add_symbol_to_library_direct(self, symbol_content: str, library_key: str,
+                                     version: Optional[int] = None) -> bool:
+        """Add symbol directly to library (for migration). version is the format of the
+        library file it comes from."""
         try:
             target_sym_file = self.lib_sym_path / self.libraries[library_key]['sym_file']
 
-            # Read existing library content
-            existing_content = ""
-            eol = '\n'
-            if target_sym_file.exists():
-                existing_content, eol = _read_kicad_text(target_sym_file)
-                existing_content = existing_content.strip()
-
-            # Prepare the updated library content
-            if existing_content and existing_content != EMPTY_SYMBOL_LIBRARY:
-                # Library already exists and has content, add symbol before the closing parenthesis
-                if existing_content.endswith(')'):
-                    content_without_close = existing_content[:-1]
-                    updated_content = f"{content_without_close}\n{symbol_content}\n)"
-                else:
-                    updated_content = f"{existing_content}\n{symbol_content}"
-            else:
-                # Create new library with proper structure
-                updated_content = f"""(kicad_symbol_lib (version 20211014) (generator kicad_symbol_editor)
-{symbol_content}
-)"""
-
-            # Write the updated content (keeping the library file's line endings)
-            _write_kicad_text(target_sym_file, updated_content, eol)
-            self._record_write(target_sym_file)
-
+            self._append_symbols(target_sym_file, symbol_content, version)
             return True
 
         except Exception as e:
@@ -1039,6 +1132,7 @@ class LibraryManager:
             self._copy_file(footprint_file, target_file)
 
             print(f"    ✓ Copied footprint {footprint_file.stem} to {library_key}")
+            self._note_footprint(target_file)
             return True
 
         except Exception as e:
@@ -1222,15 +1316,24 @@ class LibraryManager:
             print(f"Error reading footprint from {fp_lib_path}: {e}")
             return None
 
-    def custom_schematic_components(self, components: List[Dict[str, str]]) -> List[Dict[str, str]]:
+    def stock_libraries(self) -> libstock.StockSymbolLibraries:
+        """KiCad's own symbol libraries: stock_symbol_libraries plus the ones this
+        computer's KiCad installs (see kicad_lib_stock). Found on first use."""
+        if self._stock is None:
+            self._stock = libstock.StockSymbolLibraries.detect(self.config.stock_symbol_libraries)
+        return self._stock
+
+    def custom_schematic_components(self, components: List[Dict[str, str]],
+                                    sym_lib_map: Optional[Dict[str, str]] = None) -> List[Dict[str, str]]:
         """The components a schematic migration considers: not from a stock KiCad
-        library, and not already in a category library (by name or prefix)."""
-        standard_libs = set(self.config.stock_symbol_libraries)
+        library (sym_lib_map is the project's sym-lib-table, {name: uri}), and not
+        already in a category library (by name or prefix)."""
+        stock = self.stock_libraries()
         category_names = {lib_info['sym_file'].replace('.kicad_sym', '') for lib_info in self.libraries.values()}
         prefix = self.config.library_prefix
         return [
             c for c in components
-            if c['lib_name'] not in standard_libs
+            if not stock.is_stock(c['lib_name'], sym_lib_map)
             and c['lib_name'] not in category_names
             and not (prefix and c['lib_name'].startswith(prefix))  # any library with the category prefix
         ]
@@ -1295,15 +1398,30 @@ class LibraryManager:
 
             print(f"  Found {len(components)} unique symbol references")
 
-            # Filter out standard KiCad libraries (Device, power, Connector, etc.)
+            # Filter out KiCad's own libraries (Device, power, Sensor_Humidity, ...)
             # and components already in a category library
-            custom_components = self.custom_schematic_components(components)
+            custom_components = self.custom_schematic_components(components, sym_lib_map)
+            stock_names = sorted({c['lib_name'] for c in components
+                                  if self.stock_libraries().is_stock(c['lib_name'], sym_lib_map)}, key=str.lower)
+            if stock_names:
+                print(f"  Leaving alone the parts from stock libraries: {', '.join(stock_names)}")
 
             if not custom_components:
                 print("  No custom components found to migrate (all are either standard KiCad or already in a category library).")
                 return True
 
             print(f"  Found {len(custom_components)} custom components to consider for migration")
+
+            # Read their symbols, and put a derived symbol after its base when the schematic uses both
+            by_id = {c['lib_id']: c for c in custom_components}
+            bases = {}
+            for lib_id, c in by_id.items():
+                sym_uri = sym_lib_map.get(c['lib_name'], '')
+                c['symbol'] = sym_uri and self.read_symbol_from_library(
+                    self.resolve_library_path(sym_uri, project_dir), c['sym_name'])
+                base = _base_symbol(c['symbol'] or '')
+                bases[lib_id] = base and f"{c['lib_name']}:{base}"
+            custom_components = [by_id[lib_id] for lib_id in _bases_first(bases)]
 
             # Process each component
             for component in custom_components:
@@ -1326,7 +1444,7 @@ class LibraryManager:
                         continue
                     sym_lib_path = self.resolve_library_path(sym_uri, project_dir)
                     print(f"  Symbol library: {sym_lib_path}")
-                    symbol_content = self.read_symbol_from_library(sym_lib_path, sym_name)
+                    symbol_content = component['symbol']
                     if not symbol_content:
                         print(f"  ⚠ Could not read symbol {sym_name} from {sym_lib_path}; skipped "
                               f"(the schematic keeps {lib_id})")
@@ -1367,7 +1485,15 @@ class LibraryManager:
                               f"not copied, and the schematic keeps {lib_id} (remove or rename one of them first)")
                         failed += 1
                         continue
-                    if not self.add_symbol_to_library_direct(symbol_content, selected_library):
+                    parent = self._missing_parent(symbol_content, selected_library)
+                    if parent:
+                        print(f"  ⚠ {sym_name} is derived from {parent}, which is not in "
+                              f"{self.libraries[selected_library]['name']}; not copied, and the schematic keeps "
+                              f"{lib_id} (copy {parent} there first)")
+                        failed += 1
+                        continue
+                    version = lib3d.format_version(lib3d.read_text(sym_lib_path))
+                    if not self.add_symbol_to_library_direct(symbol_content, selected_library, version):
                         print(f"  ✗ Failed to migrate symbol {sym_name}; the schematic keeps {lib_id}")
                         failed += 1
                         continue
@@ -1389,6 +1515,7 @@ class LibraryManager:
                             new_footprint = f"{new_fp_lib}:{fp_name}"
 
                             print(f"  ✓ Migrated footprint {fp_name} to {selected_library}")
+                            self._note_footprint(target_fp_file)
                         else:
                             print(f"  ⚠ Could not read footprint {fp_name} from {fp_lib_path}; the Footprint "
                                   f"field stays {footprint}")
@@ -1673,6 +1800,10 @@ class LibraryManager:
         # Symbols: refuse a name the target library already has (appending it
         # again would leave two symbols of one name in the library).
         existing = self._library_symbol_names(errors=plan['errors'])
+        target_sym_file = self.lib_sym_path / lib['sym_file']
+        target_version = None
+        if target_sym_file.exists():
+            target_version = lib3d.format_version(target_sym_file.read_text(encoding='utf-8', errors='replace'))
         seen = set()
         for sf in sym_files:
             try:
@@ -1681,6 +1812,9 @@ class LibraryManager:
                 plan['errors'].append(_not_utf8(sf.relative_to(extracted).as_posix(), e))
                 continue
             names = _top_level_symbol_names(text)
+            note = names and self._kicad_9_note(target_sym_file, lib3d.format_version(text), target_version)
+            if note:
+                plan['warnings'].append(note)
             fp_props = re.findall(r'\(property\s+"Footprint"\s+"([^"]*)"', text)
             for i, name in enumerate(names):
                 row = {'name': name, 'source': sf.relative_to(extracted).as_posix(),
@@ -1726,6 +1860,7 @@ class LibraryManager:
         zip_models = sorted(model_target_name)
 
         # Footprints (+ model links)
+        too_new = []
         for ff in fp_files:
             try:
                 row = self._plan_footprint(ff, extracted, plan, fp_dir, link_3d, overwrite, model_prefix,
@@ -1738,6 +1873,10 @@ class LibraryManager:
                                       % (ff.relative_to(extracted).as_posix(), e))
                 continue
             plan['footprints'].append(row)
+            if lib3d.newer_kicad(row['_text'], KICAD_9_FOOTPRINTS):
+                too_new.append(ff.stem)
+        if too_new:
+            plan['warnings'].append(_footprint_note(too_new))
 
         if not (sym_files or fp_files or model_files):
             plan['errors'].append("no .kicad_sym, .kicad_mod or 3D model files in the zip")
@@ -1779,7 +1918,7 @@ class LibraryManager:
                         new_text, act = lib3d.fix_ref(new_text, r, self.config.library_mount + '/' + found)
                         if act != 'keep':
                             m['action'] = act
-                    elif kind != 'ok' and kind != 'stock':
+                    elif kind not in ('ok', 'stock', 'embedded'):
                         plan['warnings'].append("footprint %s: model %s is not in %s/" % (ff.stem, r, model_dir))
                 if not refs:
                     plan['warnings'].append("footprint %s: no 3D model (%s)" % (ff.stem, rule))
@@ -1953,8 +2092,6 @@ class LibraryManager:
                 code = EXIT_FAIL
             v = report.get('verify_3d')
             if v:
-                for f in v['failed']:
-                    print(f"✗ 3D model did not load: {Path(f['footprint']).name}: {f['reason']}")
                 _print_verify_summary(v)
                 if v['failed'] or v['load_errors']:
                     code = EXIT_FAIL
@@ -2036,9 +2173,11 @@ class LibraryManager:
 
 
 def _print_verify_summary(v) -> None:
-    """One line per footprint KiCad could not load, then one line for the KiCad
-    3D check. A footprint can carry several (model ...) blocks; one that fails
-    next to one that loads leaves the part with its body."""
+    """One line per model that did not load and per footprint KiCad could not load,
+    then one line for the KiCad 3D check. A footprint can carry several (model ...)
+    blocks; one that fails next to one that loads leaves the part with its body."""
+    for f in v['failed']:
+        print(f"✗ 3D model did not load: {Path(f['footprint']).name}: {f['reason']}")
     load_errors = v.get('load_errors') or []
     for e in load_errors:
         print(f"✗ KiCad could not load {Path(e['footprint']).name}: {e['error']}")
@@ -2226,8 +2365,9 @@ def build_parser() -> argparse.ArgumentParser:
                     help='Load the imported or checked footprints in KiCad (kicad-cli STEP export) and report '
                          'every model that does not load')
     d3.add_argument('--kicad-bin', metavar='DIR',
-                    help="KiCad's bin folder, holding kicad-cli (env KICAD_BIN; default: the KiCad 10 / 9 "
-                         "install on Windows, then kicad-cli on PATH). When given, nothing else is searched")
+                    help="KiCad's bin folder, holding kicad-cli (env KICAD_BIN; default: the newest "
+                         "KiCad install on Windows, then kicad-cli on PATH). When given, nothing else is "
+                         "searched")
     d3.add_argument('--check-3d', action='store_true',
                     help="Check every footprint's 3D model path in the category footprint libraries; exit 1 "
                          "while problems remain. Never commits")

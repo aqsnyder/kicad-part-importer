@@ -19,7 +19,7 @@ jobs:
         # ubuntu-24.04, not ubuntu-latest: setup-python has no Python 3.9 build for
         # the newer Ubuntu image that ubuntu-latest now points to.
         os: [ubuntu-24.04, windows-latest]
-        python-version: ["3.9", "3.12"]
+        python-version: ["3.9", "3.12", "3.14"]
     env:
       PYTHONDONTWRITEBYTECODE: "1"
       # The runners have no KiCad. Pointing KICAD_BIN at a folder that does not
@@ -27,9 +27,9 @@ jobs:
       # KiCad must skip cleanly, and everything else must pass without it.
       KICAD_BIN: ${{ github.workspace }}/no-kicad-here
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python-version }}
 
@@ -44,13 +44,50 @@ jobs:
           kicad-part-importer --version
           kicad-part-importer --help
 
+  kicad:
+    name: KiCad ${{ matrix.kicad }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        # Tags of KiCad's own images. When KiCad 11 is released, move the last one to "11.0".
+        kicad: ["9.0", "10.0", "11.0.0-rc1"]
+    container:
+      image: kicad/kicad:${{ matrix.kicad }}
+      options: --user root
+    defaults:
+      run:
+        shell: bash
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+      # A test that needs KiCad and does not find it fails here instead of skipping itself.
+      KPI_REQUIRE_KICAD: "1"
+    steps:
+      - name: Install venv and pip (the images have neither)
+        run: |
+          apt-get update
+          apt-get install --yes --no-install-recommends git python3-venv python3-pip ca-certificates
+
+      - uses: actions/checkout@v7
+
+      - name: Install the package with its test extras
+        run: |
+          # A plain environment, without KiCad's Python modules: the tool must need kicad-cli only.
+          python3 -m venv .venv
+          .venv/bin/python -m pip install ".[test]"
+
+      - name: Run the tests
+        run: |
+          kicad-cli version
+          .venv/bin/python -m pytest -v -rs
+
   package:
     name: build sdist and wheel
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
 

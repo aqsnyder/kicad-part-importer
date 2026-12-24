@@ -53,7 +53,11 @@ class PromptClaims(unittest.TestCase):
             self.assertIn(b"stdin closed", err)
 
 
-@unittest.skipIf(sys.version_info >= (3, 13), "argparse 3.13+ formats options with several flags differently")
+def one_argument(text):
+    """Help text with "--a X, --b X" as Python 3.13 and later print it: "--a, --b X"."""
+    return re.sub(r"(--[\w-]+) ([A-Z_]+), (--[\w-]+ \2)\b", r"\1, \3", text)
+
+
 class HelpText(unittest.TestCase):
     def test_cli_md_shows_the_current_help(self):
         text = (H.REPO / "docs" / "cli.md").read_text(encoding="utf-8")
@@ -63,7 +67,8 @@ class HelpText(unittest.TestCase):
                            text=True, encoding="utf-8", env=H.clean_env({"COLUMNS": "100"}))
         self.assertEqual(r.returncode, 0, r.stderr)
         actual = r.stdout.replace("\noptional arguments:\n", "\noptions:\n")  # Python 3.9 wording
-        self.assertEqual(m.group(1).rstrip("\n").splitlines(), actual.rstrip("\n").splitlines())
+        self.assertEqual(one_argument(m.group(1)).rstrip("\n").splitlines(),
+                         one_argument(actual).rstrip("\n").splitlines())
 
 
 if __name__ == "__main__":

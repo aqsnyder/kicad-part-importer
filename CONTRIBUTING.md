@@ -15,11 +15,12 @@ pip install -e ".[test]"
 kicad-part-importer --version
 ```
 
-The tool is four modules at the repository root: `kicad_part_importer.py`
+The tool is five modules at the repository root: `kicad_part_importer.py`
 (command line, imports, migration), `kicad_lib_config.py` (settings and
-discovery), `kicad_lib_3d.py` (model paths, checks, fixes, finding KiCad) and
-`kicad_lib_verify.py` (the script that runs under KiCad's Python for
-`--verify-3d`).
+discovery), `kicad_lib_3d.py` (model paths, checks, fixes, finding KiCad),
+`kicad_lib_stock.py` (which symbol libraries are KiCad's own) and
+`kicad_lib_verify.py` (the KiCad check behind `--verify-3d`, which runs
+`kicad-cli`).
 
 ## Tests
 
@@ -30,15 +31,20 @@ python -m pytest                              # or: python -m unittest discover 
 The tests build every fixture they use (synthetic vendor-style zips, a
 scratch library per test) in temporary folders, and need no network.
 
-- **KiCad tests** (`tests/test_kicad_verify.py`) run when KiCad is found and
-  are skipped otherwise. Point at an install with
-  `KICAD_BIN=<KiCad bin folder>`. To prove the suite passes *without* KiCad
-  on a machine that has it, hide it: `KICAD_BIN=/nonexistent python -m pytest`.
-  `KICAD_BIN` is authoritative, so nothing else is searched.
+- **KiCad tests** (`tests/test_kicad_verify.py` and
+  `tests/test_kicad_files.py`) run when `kicad-cli` is found and are skipped
+  otherwise. Point at an install with `KICAD_BIN=<KiCad bin folder>`. To
+  prove the suite passes *without* KiCad on a machine that has it, hide it:
+  `KICAD_BIN=/nonexistent python -m pytest`. `KICAD_BIN` is authoritative, so
+  nothing else is searched. With `KPI_REQUIRE_KICAD=1` a missing KiCad is an
+  error instead of a skip. The file formats differ between KiCad versions, so
+  run them with each supported one (9, 10 and 11) when you touch a file format
+  or the KiCad check.
 - **Git tests** use a recorder in place of git, plus one test against a real
   temporary repository (skipped when git is missing).
-- CI runs the suite on Linux and Windows with Python 3.9 and 3.12
-  (`.github/workflows/tests.yml`), with KiCad hidden.
+- CI (`.github/workflows/tests.yml`) runs the suite on Linux and Windows with
+  Python 3.9, 3.12 and 3.14 and KiCad hidden, and once in KiCad's own Docker
+  image of each supported version, where the KiCad tests must run.
 
 Please add a test with every behaviour change. A command-line test runs the
 tool in a subprocess (`libtest_helpers.run_importer`) on a library made by

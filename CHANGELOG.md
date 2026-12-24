@@ -6,6 +6,72 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-24
+
+### Added
+
+- KiCad 11, next to KiCad 9 and 10. The three are tested with 9.0.9, 10.0.9
+  and 11.0.0 RC1, and CI runs the KiCad tests in KiCad's own Docker images.
+  Footprint files saved by KiCad 11, which hold the footprint inside a
+  `(kicad_footprint_lib ...)` block, can be imported, linked, checked and
+  fixed. Before, `--link-3d` put a new model path outside the footprint.
+- `--check-3d` counts models stored inside the footprint file
+  (`kicad-embed://...`) as `embedded`, which is no problem. Before, they were
+  reported as `other-var`, and `--fix-3d` could point them at a file of the
+  same name in the library.
+- A warning when a symbol or footprint saved by KiCad 10 or newer goes into the
+  library, because KiCad 9 cannot open it.
+
+### Changed
+
+- `--verify-3d` needs `kicad-cli` only. The Python with KiCad's `pcbnew`
+  module, which KiCad 11 no longer has, is not used any more, and the check
+  works in any virtual environment. It is also faster on large libraries: 300
+  footprints took a third of the time.
+- On Windows, `--verify-3d` finds every KiCad from 9 on in the default
+  install folder, the newest first.
+- `--check-3d --verify-3d` names every footprint with a model that does not
+  load, and the reason. Before, only the JSON report did.
+- A footprint that KiCad cannot open because a newer KiCad saved it is
+  reported with that reason.
+
+### Fixed
+
+- `--verify-3d` could report a model that KiCad cannot read as loaded, for
+  example one stored inside the footprint, or any model when a checked
+  footprint has lines on the board outline's layer (`Edge.Cuts`), as edge
+  connectors do. A model now counts as loaded only when KiCad's STEP export
+  holds a body for it. VRML models (`.wrl`) have none there: they count as
+  loaded when the file exists.
+- `--verify-3d` counted hidden models as loaded, although KiCad does not load
+  them. They are now left out of the check.
+- A symbol with an arc of more than 180 degrees could change its shape in the
+  import, because KiCad reads such an arc differently in KiCad 6 files and in
+  newer ones. It now looks the same as in its own file, whatever is in the
+  library already. Only an arc within a hair of 180 degrees can still end up on
+  the other side.
+- An empty pin name or field that KiCad 9 or older wrote as `~` showed as a
+  tilde after an import into a category library that KiCad 10 or 11 had
+  saved.
+- `--migrate` and `--migrate-schematic` could copy a derived symbol into a
+  category library without, or before, the symbol it is derived from. No KiCad
+  opens a library without the base symbol, and KiCad 9 needs it to come first.
+  The tool now asks for the base symbol first, and leaves a derived symbol
+  where it is when the category does not hold its base.
+- `--add-to-project` wrote its entries after the end of a library table whose
+  last line closes both an entry and the table.
+- `--migrate-schematic` finds KiCad's own symbol libraries itself instead of
+  relying on a fixed list, so it no longer offers to copy (or reports as
+  missing from `sym-lib-table`) parts from stock libraries such as
+  `Sensor_Humidity` or `74xGxx`. It looks in the project's and KiCad's
+  library tables and in KiCad's installed symbols folder, and names the stock
+  libraries it leaves alone. A project library that only shares a stock
+  library's name is still migrated.
+- `stock_symbol_libraries` is now an addition to that detection, for your own
+  libraries and for a computer with no KiCad. Its default (written by
+  `--init`) holds real KiCad 10 names. Config files that 0.1.0's `--init`
+  wrote keep the old list, which is harmless where KiCad is found.
+
 ## [0.1.0] - 2026-10-25
 
 Initial public release.
@@ -126,5 +192,6 @@ each has a regression test.
   the `git push -u origin main` that follows works where the default branch
   is `master`.
 
-[Unreleased]: https://github.com/aqsnyder/kicad-part-importer/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/aqsnyder/kicad-part-importer/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/aqsnyder/kicad-part-importer/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/aqsnyder/kicad-part-importer/releases/tag/v0.1.0

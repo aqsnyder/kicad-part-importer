@@ -28,7 +28,7 @@ keep its part library and naming conventions private.
 
 The command output on these pages is real output, trimmed where it repeats.
 Most of it comes from Python 3.12 on Linux in a scratch folder under
-`/tmp/demo`. The `--verify-3d` runs used KiCad 10.0.7 on Windows. The vendor
+`/tmp/demo`. The `--verify-3d` runs used KiCad 10.0.9 on Linux. The vendor
 zips in the examples are small synthetic files with the same layouts as real
 downloads, under made-up part names (`DEMOTVS5`, `DEMOBUCK1`, `DEMOLDO-33`,
 `DEMOCAP`). The test suite builds the same kind of zips, so no vendor files

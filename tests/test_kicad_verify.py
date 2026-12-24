@@ -1,5 +1,5 @@
-"""Integration tests that run KiCad (kicad-cli + KiCad's Python with pcbnew).
-Skipped when KiCad is not found (set KICAD_BIN to its bin folder to point at it).
+"""Integration tests that run KiCad (kicad-cli). Skipped when KiCad is not found
+(set KICAD_BIN to its bin folder to point at it), unless KPI_REQUIRE_KICAD is set.
 The model file is a STEP body that kicad-cli exports from a tiny generated
 board, used inside synthetic vendor zips.
 """
@@ -13,10 +13,7 @@ import libtest_helpers as H
 import kicad_lib_3d as lib3d
 import kicad_lib_config as libcfg
 
-try:
-    KICAD_CLI = lib3d.find_kicad()[0]
-except RuntimeError:
-    KICAD_CLI = None
+KICAD_CLI = H.find_kicad()
 
 
 @unittest.skipUnless(KICAD_CLI, "KiCad not found")
@@ -115,6 +112,7 @@ class KiCadVerify(unittest.TestCase):
         self.assertEqual(r.returncode, 1, r.stderr)
         v = json.loads(r.stdout)["verify_3d"]
         self.assertEqual([f["body_loaded"] for f in v["failed"]], [True])
+        self.assertIn("3D model did not load: TWO.kicad_mod: File not found: REAL.step", r.stderr)
         self.assertEqual(v["no_body"], [])
         r = H.run_importer("--library-root", self.lib, "--check-3d", "--fix-3d", "--verify-3d", "--yes", "--json")
         self.assertEqual(r.returncode, 0, r.stderr)
@@ -123,7 +121,7 @@ class KiCadVerify(unittest.TestCase):
                          [self.mount + "/3d_models/REAL.step"])
 
     def test_footprint_kicad_cannot_load_fails_the_check(self):
-        # A footprint pcbnew refuses (an unknown token) next to one that loads: the
+        # A footprint KiCad refuses (an unknown token) next to one that loads: the
         # path check is clean, but --verify-3d must fail and name the broken one.
         (self.lib / "3d_models" / "REAL.step").write_bytes(self.step)
         pretty = self.lib / "lib_fp" / "lib_protection.pretty"
